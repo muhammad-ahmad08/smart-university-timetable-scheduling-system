@@ -1,0 +1,19 @@
+teacher_id,name,rank,employment,max_daily_slots,max_weekly_slots
+T-001,Faculty 01,senior,full_time,4,12
+T-002,Faculty 02,senior,full_time,4,12
+T-003,Faculty 03,senior,full_time,4,12
+T-004,Faculty 04,senior,full_time,4,12
+T-005,Faculty 05,senior,full_time,4,12
+T-006,Faculty 06,senior,full_time,4,12
+T-007,Faculty 07,junior,full_time,4,12
+T-008,Faculty 08,junior,full_time,4,12
+T-009,Faculty 09,junior,full_time,4,12
+T-010,Faculty 10,junior,full_time,4,12
+T-011,Faculty 11,junior,full_time,4,12
+T-012,Faculty 12,junior,full_time,4,12
+T-013,Faculty 13,junior,full_time,4,12
+T-014,Faculty 14,junior,full_time,4,12
+T-015,Faculty 15,junior,full_time,4,12
+T-016,Faculty 16,junior,part_time,4,6
+T-017,Faculty 17,junior,part_time,4,6
+T-018,Faculty 18,junior,part_time,4,6

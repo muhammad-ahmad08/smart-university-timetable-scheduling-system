@@ -1,0 +1,383 @@
+# CONTEXT.md — Intelligent University Timetable Scheduling (CCP)
+
+> **Purpose:** Single source of truth for developers and AI coding assistants working on this repository. Read this before implementing any module.
+
+---
+
+## 1. Project Identity & Academic Context
+- **Course:** Artificial Intelligence (BSCS-5), Department of Computer Science, Bahria University, Lahore Campus.
+- **Assignment:** Complex Computing Problem (CCP) — Automated University Timetable Scheduling.
+- **Team & Timeline:** 3–4 students, 3-week sprint.
+- **Core Objective:** Design, implement from scratch, and compare two metaheuristic AI solvers (**Genetic Algorithm** and **Simulated Annealing**) to schedule courses, sections, teachers, and rooms into weekly time slots with **zero hard-constraint violations** and minimal soft-constraint penalties.
+
+---
+
+## 2. Hard Guardrails (Non-Negotiable Rules)
+1. **No Off-the-Shelf Solvers:** Core search logic for GA, SA, and Repair **must be written from scratch** in pure Python / NumPy.
+   - **Allowed libraries:** `numpy`, `pandas`, `pydantic`, `streamlit`, `plotly`, `matplotlib`, `pytest`, `scipy` (for statistical tests in experiments only).
+   - **Forbidden imports in `timetabler/`:** `ortools`, `pulp`, `deap`, `pymoo`, `simanneal`, `python-constraint`, `optuna`, `z3`, `cvxpy`, or any external optimization/timetabling package. (Enforced via `tests/test_no_forbidden_imports.py`.)
+2. **Determinism:** Every stochastic function (dataset generation, initialization, GA, SA, repair) **must** accept an explicit integer `seed` and route all randomness through a local `random.Random(seed)` or `np.random.default_rng(seed)`. Never call global `random.*` or `np.random.*` without a seed.
+3. **Single Source of Truth for Evaluation:** GA, SA, Repair, and the GUI must all evaluate solutions using the exact same `Problem` model and `evaluate(problem, solution)` function.
+4. **UI Separation:** Zero algorithm or constraint logic inside `app/` (Streamlit). The GUI only calls public functions exposed by `timetabler/`.
+
+---
+
+## 3. Repository Structure
+
+```text
+repo/
+├── CONTEXT.md                  # You are here
+├── README.md                   # Setup, run instructions, and single-command reproduction
+├── requirements.txt            # Pinned Python 3.11 dependencies
+├── data/
+│   ├── base/                   # Default dataset (≥101 courses, ≥16 sections, ≥35 teachers, 8 rooms, 5 labs)
+│   ├── scaled_50/              # 50% scaled dataset for scalability tests
+│   ├── scaled_150/             # 150% scaled dataset for scalability tests
+│   └── data_description.md     # Schema & anonymization documentation
+├── docs/
+│   └── decisions.md            # Logged answers from Student Advisor Mr. Haroon
+├── timetabler/
+│   ├── __init__.py
+│   ├── data/                   # Spec 1: Schemas, CSV loader, validator, synthetic generator, scaler
+│   ├── model/                  # Spec 2: Event expansion, domain precomputation, Solution & occupancy tables
+│   ├── constraints/            # Spec 2: H1–H10, S1–S11, CostBreakdown, delta evaluator, verify()
+│   ├── solvers/
+│   │   ├── ga.py               # Spec 3: Genetic Algorithm
+│   │   └── sa.py               # Spec 4: Simulated Annealing
+│   ├── repair/                 # Spec 5: 3-tier dynamic re-scheduling engine
+│   └── experiments/            # Spec 7: Headless CLI benchmark runner (E1–E9) & plot generator
+├── app/
+│   └── streamlit_app.py        # Spec 6: 5-page Web GUI (Data, Solve, View/Export, Re-schedule, Analytics)
+├── runs/                       # Saved JSON run logs, CSV histories, and exported timetables
+└── tests/
+    ├── test_no_forbidden_imports.py
+    ├── test_loader.py
+    ├── test_constraints.py
+    ├── test_solvers.py
+    └── test_repair.py
+```
+
+---
+
+## 4. Core Domain Concepts & Frozen Interfaces
+
+### 4.1 Time & Event Representation
+- **Weekly Grid:** Configured via `config.json` (default: `5` days × `6` slots/day = `30` slots/week; flat slot index `0..29` where `day = slot // slots_per_day` and `period = slot % slots_per_day`).
+- **Event (`Event`):** The atomic unit of scheduling.
+  - A 3-credit theory course with pattern `1+1+1` expands into **3 separate Events**, each with `duration = 1`.
+  - A 3-credit lab course expands into **1 single Event** with `duration = 3` (guarantees consecutive slots by construction).
+  - A shared elective offered to multiple sections becomes **1 Event** with `section_ids = ["SEC-A", "SEC-B"]` and combined `audience_size`.
+- **Precomputed Domain (`D_e`):** For every event `e`, `problem.domains[e]` is a pre-filtered list of valid `(start_slot, room_idx)` tuples that already satisfy teacher availability, room type, room capacity, single-day boundaries, and hard break windows.
+
+### 4.2 Shared Solver Signature
+Both `ga.solve(...)` and `sa.solve(...)` must implement the exact same signature:
+```python
+def solve(
+    problem: Problem,
+    params: dict[str, Any],
+    seed: int,
+    callback: Callable[[ProgressEvent], bool] | None = None,
+) -> SolveResult:
+```
+*(Note: If `callback` returns `False`, the solver terminates gracefully and returns the best solution found so far—used for the GUI "Stop" button.)*
+
+---
+
+## 5. Constraint Summary & Objective Function
+
+### 5.1 Hard Constraints (`HV(x) = 0` required for a valid timetable)
+
+| ID | Rule | Enforcement Mechanism |
+| :--- | :--- | :--- |
+| **H1** | Teacher clash: No teacher teaches two events at the same time | Counted violation (penalized & repaired) |
+| **H2** | Room clash: No room hosts two events at the same time | Counted violation (penalized & repaired) |
+| **H3 / H7** | Teacher availability: Respect admin, MS/PhD, consultancy & part-time blocks | **By construction** (Domain filter) |
+| **H4** | Section clash: No section (including shared electives) attends two events at once | Counted violation (penalized & repaired) |
+| **H5** | Room capacity ≥ combined section size (25 or 50) | **By construction** (Domain filter) |
+| **H6** | Room type match: Labs in lab rooms; theory never in lab rooms | **By construction** (Domain filter) |
+| **H8** | Weekly contact hours: Every course gets exact required slots | **By construction** (Event expansion) |
+| **H9** | Consecutive labs: 3-credit labs occupy 3 consecutive slots in one day | **By construction** (`duration = 3`) |
+| **H10** | Custom departmental rules from Student Advisor Mr. Haroon | Pluggable rule hook |
+
+### 5.2 Soft Constraints (Normalized `P̃_i(x) ∈ [0, 1]`, weighted by `w_i`)
+- **S1 (`w=10`):** Minimize idle gaps between first and last class per section per day.
+- **S2 (`w=8`):** Penalize > 3 consecutive slots for any teacher or section.
+- **S3 (`w=8`):** Honor teacher time preferences (`avoid` penalized, `preferred` rewarded).
+- **S4 (`w=5`):** Spread multi-session courses across distinct days.
+- **S5 (`w=4`):** Minimize distinct rooms and building transitions per section.
+- **S6 (`w=5`):** Balance teacher daily workload: $\sum_{t} \sum_{d} |\text{slots}(t, d) - \overline{\text{slots}}(t)|$.
+- **S7 (`w=2`):** Avoid scheduling theory events in the last slot of the day.
+- **S8 (`w=20`):** Friday prayer break window (configurable as soft penalty or promoted to hard domain filter).
+- **S9 (`w=15`):** Avoid departmental CSP hours / reserved weekly event blocks.
+- **S10 (`w=6`):** Accommodate student demands from `student_demands.csv`.
+- **S11 (`w=2`):** Room utilization efficiency (penalize placing 25-student sections in 50-seat rooms).
+
+### 5.3 Scalar Cost Formula
+$$\text{Cost}(x) = W_H \cdot \text{HV}(x) + \sum_{i=1}^{11} w_i \cdot \tilde{P}_i(x), \quad W_H = 1000$$
+
+---
+
+## 6. Coding Conventions & Quality Standards
+- **Python Version:** Python 3.11+ with full type annotations (`from __future__ import annotations`).
+- **Naming:** `snake_case` for functions/variables/modules, `PascalCase` for classes/dataclasses, `UPPER_SNAKE_CASE` for constants.
+- **Verification:** Before any timetable is exported or marked final in the UI, `verify(problem, solution)` must run a full, non-incremental check from scratch and confirm `hard_violations == 0`.
+- **Viva Readiness:** Keep algorithmic functions modular, readable, and well-documented with docstrings explaining *why* design choices were made (all team members will be questioned on any file during the viva).
+
+---
+
+## 7. Spec Roadmap Reference
+1. **Spec 1:** Data Models, Synthetic Dataset Generator & Multi-Pass Validation Loader — **complete**
+2. **Spec 2:** Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator — **next**
+3. **Spec 3:** Genetic Algorithm (GA) Solver
+4. **Spec 4:** Simulated Annealing (SA) Solver
+5. **Spec 5:** Dynamic Re-Scheduling (3-Tier Repair) Engine
+6. **Spec 6:** Streamlit Web GUI (5-Page App)
+7. **Spec 7:** Automated Experimentation, Benchmarking & Report Asset Pipeline
+
+---
+
+## 8. Implementation Status & Spec 2 Handoff
+
+### 8.1 Spec 1 — complete (data layer)
+
+Implemented under `timetabler/data/`:
+
+| File | Responsibility |
+| :--- | :--- |
+| `schemas.py` | Frozen Pydantic v2 models: `TimetableConfig`, `Course`, `Section`, `Teacher`, `TeacherAvailability`, `Room`, `Offering`, `StudentDemand`, `ValidationIssue`, `ValidationReport`, `Dataset`. |
+| `loader.py` | `load_dataset(source) -> (Dataset \| None, ValidationReport)` for directories and ZIPs. Three passes: normalise/parse, structural checks, feasibility checks. Reports every issue without short-circuiting. |
+| `generator.py` | Deterministic `generate_base_dataset(seed=42)`, `scale_dataset(base, factor, seed=42)`, and the `python -m timetabler.data.generator` CLI. |
+| `exporter.py` | Deterministic CSV/JSON export and Markdown dataset descriptions. |
+| `__init__.py` | Public API. `generate_base_dataset` / `scale_dataset` are lazy-imported so the module CLI does not warn under `runpy`. |
+
+Public API:
+
+```python
+from timetabler.data import (
+    Dataset,
+    load_dataset,
+    generate_base_dataset,
+    scale_dataset,
+    export_dataset,
+)
+```
+
+Generated artifacts (already committed):
+
+```text
+data/
+├── base/          # 105 courses, 16 sections, 36 teachers, 13 rooms, 105 offerings
+├── scaled_50/     # 53 courses, 8 sections, 18 teachers, 7 rooms, 53 offerings
+├── scaled_150/    # 158 courses, 24 sections, 54 teachers, 20 rooms, 158 offerings
+└── data_description.md
+```
+
+Validation snapshot:
+
+- `data/base`: `error_count == 0`, overall utilisation **73.1%**, one expected `W_HIGH_UTILIZATION` warning for lecture rooms (93.8%).
+- `data/scaled_50`: `error_count == 0`, overall utilisation **69.0%**.
+- `data/scaled_150`: `error_count == 0`, overall utilisation **71.7%**.
+- `pytest`: **7 passed** (forbidden imports, five-defect loader, dirty normalisation, generator/scaler, determinism, ZIP round-trip, CLI).
+
+Important Spec 1 facts Spec 2 must rely on:
+
+- `Dataset.availability` is **dense**: every `(teacher_id, flat_slot)` pair exists and defaults to `"available"`; only non-default rows are written to CSV.
+- `Course.session_lengths` parses `session_pattern` (`"1+1+1" -> [1, 1, 1]`, `"3" -> [3]`).
+- `Offering.section_ids` may contain several sections; the audience is the **sum** of those section sizes.
+- `Room.closed_slots` uses flat weekly slot indices (`0..config.total_slots-1`).
+- `TimetableConfig.flat_slot(day, period)` / `day_period(flat_slot)` are the canonical conversions.
+- `Dataset.status_for(teacher_id, flat_slot)` returns the availability status with the correct default.
+- `load_dataset` returns `None` whenever any `ERROR` exists; warnings and infos do not block loading.
+- `data/base` is guaranteed to load with `error_count == 0`; the lecture-room warning is expected and must not be treated as infeasibility.
+
+### 8.2 Spec 2 — next: Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator
+
+**Goal:** turn a validated `Dataset` into a deterministic `Problem`, provide one shared `Solution` representation, one shared `evaluate(problem, solution)` cost function, an incremental `delta` evaluator, and an independent `verify(problem, solution)` checker. GA, SA, repair and the GUI must all use these same interfaces.
+
+Suggested module layout:
+
+```text
+timetabler/model/
+├── __init__.py
+├── events.py          # Event expansion
+├── problem.py         # Problem, build_problem(), room indexing
+├── domain.py          # Per-event legal (start_slot, room_idx) domains
+├── solution.py        # Solution, Move, occupancy tables, apply/undo
+└── verify.py          # Independent full verification
+
+timetabler/constraints/
+├── __init__.py
+├── hard.py            # H1, H2, H4 counters + H10 rule hook
+├── soft.py            # S1–S11 raw penalties
+├── evaluator.py       # CostBreakdown, evaluate(), normalisation, weights
+└── delta.py           # Incremental move evaluation
+
+tests/
+└── test_constraints.py
+```
+
+#### Frozen Spec 2 interfaces
+
+Keep these names/signatures stable unless every caller and test is updated.
+
+```python
+from dataclasses import dataclass
+from typing import Any, Literal
+
+@dataclass(frozen=True)
+class Event:
+    event_id: str
+    offering_id: str
+    course_id: str
+    section_ids: tuple[str, ...]
+    teacher_id: str
+    session_index: int
+    duration: int              # 1 for theory / 1-credit lab, 3 for a 3-credit lab
+    audience_size: int         # sum of section sizes
+    room_type: Literal["lecture", "lab"]
+    course_type: Literal["lecture", "lab"]
+
+@dataclass(frozen=True)
+class Problem:
+    dataset: Dataset
+    config: TimetableConfig
+    events: tuple[Event, ...]
+    event_by_id: dict[str, Event]
+    room_ids: tuple[str, ...]
+    room_index: dict[str, int]
+    domains: dict[str, tuple[tuple[int, int], ...]]  # event_id -> ((start_slot, room_idx), ...)
+
+def build_problem(dataset: Dataset) -> Problem: ...
+
+@dataclass
+class Solution:
+    placements: list[tuple[int, int]]  # aligned with problem.events: (start_slot, room_idx)
+    # helpers: clone(), get(event_id), set(event_id, placement)
+
+@dataclass(frozen=True)
+class CostBreakdown:
+    hard_violations: int
+    hard_penalty: float
+    soft_raw: dict[str, float]
+    soft_normalized: dict[str, float]
+    soft_weighted: dict[str, float]
+    total: float
+    per_teacher: dict[str, float]
+    per_section: dict[str, float]
+
+def evaluate(problem: Problem, solution: Solution) -> CostBreakdown: ...
+def delta(problem: Problem, solution: Solution, move: "Move") -> CostBreakdown: ...
+def apply_move(problem: Problem, solution: Solution, move: "Move") -> Solution: ...
+def verify(problem: Problem, solution: Solution) -> "VerificationReport": ...
+```
+
+`Move` should cover the PRD neighbourhood: relocate, swap, room-only, day move, lab-block swap. A frozen dataclass with `kind`, `event_id`, optional `new_start`, optional `new_room_idx`, and optional `other_event_id` is sufficient.
+
+`VerificationReport` should contain `hard_violations`, a list of typed violations (constraint id, event ids, slot), and `is_feasible`.
+
+#### Event expansion rules
+
+- Iterate offerings in deterministic `offering_id` order; iterate `course.session_lengths` in order.
+- Event id: `f"{offering_id}-S{session_index}"`.
+- Theory `1+1+1` -> 3 events, each `duration=1`.
+- 3-credit lab `3` -> 1 event, `duration=3`.
+- 1-credit lab `1` -> 1 event, `duration=1`.
+- Shared elective -> one event per session with all `offering.section_ids` attached and `audience_size = sum(section.size)`.
+- `build_problem` must be deterministic: same `Dataset` -> same events, same order, same domains.
+
+Expected base size: **255 events** = 75 theory courses × 3 sessions + 30 lab courses × 1 event.
+
+#### Domain filtering rules
+
+For each event, a `(start_slot, room_idx)` pair is legal only if all of the following hold:
+
+1. `start_period + duration <= config.slots_per_day` (the event stays inside one day).
+2. For every occupied flat slot, the teacher status is not `"blocked"`.
+3. The room type matches the event type (`lecture` / `lab`).
+4. `room.capacity >= event.audience_size`.
+5. For every occupied flat slot, the room is not in `room.closed_slots`.
+6. If `config.friday_break_is_hard`, no occupied slot is in `config.friday_break_slots`.
+7. Any hard `H10` rule hook (if configured) accepts the placement.
+
+`reserved_blocks` are **soft S9 by default** (see Section 5.2). Do not filter them in Spec 2 unless `TimetableConfig` is extended with an explicit hard flag. The Spec 1 lab-block pre-check currently treats them as hard for a conservative feasibility warning; revisit that only if the advisor confirms CSP hours are hard.
+
+Domains must be precomputed and deterministic. If any event has an empty domain on `data/base`, that is a bug or a data problem and should be reported with the filters that removed all candidates.
+
+#### Hard constraints
+
+- **By construction:** H3/H7 (teacher availability), H5 (capacity), H6 (room type), H8 (contact hours), H9 (3-slot lab block and day boundary).
+- **Counted:** H1 teacher clash, H2 room clash, H4 section clash, plus pluggable H10.
+- `HV(x)` = number of overlapping `(event, event, slot)` incidents for H1/H2/H4/H10. Define the counting rule once and use it in both `evaluate` and `verify`.
+- A solution is accepted only when `HV(x) == 0`.
+
+#### Soft constraints
+
+Implement S1–S11 exactly as named in Section 5.2. Each term returns a non-negative raw penalty and a normalised value in `[0, 1]`. Suggested normalisers (document the final choice in code):
+
+| Term | Raw penalty | Normaliser |
+| :--- | :--- | :--- |
+| S1 | Sum of idle slots between first and last class per section per day | `num_sections * num_days * (slots_per_day - 1)` |
+| S2 | Sum of `max(0, run_length - 3)` over teacher/section runs | Total occupied event-slot cells |
+| S3 | Avoid-slot occurrences + non-honoured preferred slots | Total event-slot occurrences |
+| S4 | Same-day session pairs per multi-session offering | Total session pairs |
+| S5 | Distinct-room excess + building transitions per section | Total events |
+| S6 | `sum(abs(slots(t, d) - mean_t))` | `num_teachers * num_days * max_daily_slots` |
+| S7 | Theory events ending in the last period | Total theory events |
+| S8 | Events overlapping `friday_break_slots` | Total events |
+| S9 | Events overlapping `reserved_blocks` | Total events |
+| S10 | Weighted `student_demands` violations | Sum of demand weights |
+| S11 | `sum((capacity - audience) / capacity)` | Total events |
+
+Cost:
+
+```text
+Cost(x) = config.hard_weight * HV(x) + sum_i config.weights[f"S{i}"] * P_i_tilde(x)
+```
+
+`CostBreakdown` must expose raw, normalised and weighted values so the GUI and experiment reports can show why a timetable is expensive.
+
+#### Delta evaluator and occupancy tables
+
+- Maintain per-teacher, per-section and per-room slot occupancy so a move can be checked in O(1)–O(small).
+- `delta` must update only the terms affected by the move and return a `CostBreakdown` for the resulting solution.
+- The reference implementation is always `evaluate(problem, apply_move(problem, solution, move))`.
+- Tests must compare `delta` against the full recompute on random legal moves; allow only floating-point tolerance.
+- `apply_move` must be pure (return a new solution or clone-and-mutate) so GA/SA can compare candidates safely.
+
+#### `verify(problem, solution)`
+
+- Full, non-incremental check from scratch; do not reuse occupancy tables or cached costs.
+- Re-check domain membership, H1, H2, H4, H5, H6, H8, H9, and H10.
+- Return `hard_violations == 0` and `is_feasible == True` only when the timetable is genuinely valid.
+- `verify` must agree with `evaluate(...).hard_violations` on all test fixtures.
+- Export/finalisation in later specs must call `verify` before labelling a timetable "final".
+
+#### Acceptance criteria for Spec 2
+
+1. `build_problem(load_dataset("data/base")[0])` is deterministic and produces 255 events with non-empty domains.
+2. `evaluate` returns `hard_violations == 0` for a hand-built valid timetable.
+3. `verify` catches hand-built H1, H2 and H4 violations and reports the correct event ids/slots.
+4. `delta` matches `evaluate(apply_move(...))` for every move kind within tolerance.
+5. All soft terms are finite, non-negative before weighting, and normalised to `[0, 1]`.
+6. No forbidden solver imports; all randomness remains seeded.
+7. `pytest` includes `tests/test_constraints.py` and passes.
+
+#### Suggested implementation order
+
+1. `model/events.py` + `model/problem.py` — deterministic event expansion and room indexing.
+2. `model/domain.py` — precompute domains and expose a diagnostic helper listing why candidates were removed.
+3. `model/solution.py` — `Solution`, `Move`, occupancy tables, apply/undo.
+4. `constraints/hard.py` + `constraints/soft.py` — raw H1/H2/H4 and S1–S11.
+5. `constraints/evaluator.py` — normalisation, weights, `CostBreakdown`, `evaluate`.
+6. `constraints/delta.py` — incremental move evaluation.
+7. `model/verify.py` — independent full checker.
+8. `tests/test_constraints.py` — hand-built violations, domain checks, delta-vs-full, verify-vs-evaluate.
+
+#### Open decisions to confirm before freezing Spec 2
+
+- Whether `reserved_blocks` stay soft (S9) or become a hard domain filter after the advisor meeting.
+- Whether Friday break is hard or soft for the base dataset (`friday_break_is_hard` currently defaults to `false`).
+- Exact S3 formulation for rewarding `preferred` slots versus penalising `avoid` slots.
+- Exact S6 mean: per teacher across teaching days only, or across all configured days.
+- S10 semantics: per-day versus per-week interpretation of `no_first_slot`, `no_last_slot` and `free_day`.
+- Whether `Placement.room_idx` is an index into `problem.room_ids` (recommended for solver speed) or a room id string.

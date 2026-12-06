@@ -1,0 +1,8 @@
+room_id,type,capacity,building,closed_slots
+LAB-01,lab,55,CS,
+LAB-02,lab,55,CS,
+LAB-03,lab,30,CS,
+R-101,lecture,55,Main,
+R-102,lecture,55,Main,
+R-103,lecture,30,Main,
+R-104,lecture,30,Main,

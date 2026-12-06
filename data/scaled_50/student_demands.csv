@@ -1,0 +1,5 @@
+demand_id,section_id,rule_type,target_day,weight
+D-001,BSCS-1A,no_first_slot,,1.0
+D-002,BSCS-2A,no_last_slot,,1.0
+D-003,BSCS-3A,free_day,Wed,1.0
+D-004,BSCS-4A,no_first_slot,,1.0
