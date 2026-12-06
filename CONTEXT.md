@@ -127,7 +127,7 @@ $$\text{Cost}(x) = W_H \cdot \text{HV}(x) + \sum_{i=1}^{11} w_i \cdot \tilde{P}_
 
 ## 7. Spec Roadmap Reference
 1. **Spec 1:** Data Models, Synthetic Dataset Generator & Multi-Pass Validation Loader — **complete**
-2. **Spec 2:** Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator — **next**
+2. **Spec 2:** Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator — **implementation underway**
 3. **Spec 3:** Genetic Algorithm (GA) Solver
 4. **Spec 4:** Simulated Annealing (SA) Solver
 5. **Spec 5:** Dynamic Re-Scheduling (3-Tier Repair) Engine
@@ -190,7 +190,7 @@ Important Spec 1 facts Spec 2 must rely on:
 - `load_dataset` returns `None` whenever any `ERROR` exists; warnings and infos do not block loading.
 - `data/base` is guaranteed to load with `error_count == 0`; the lecture-room warning is expected and must not be treated as infeasibility.
 
-### 8.2 Spec 2 — next: Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator
+### 8.2 Spec 2 — implementation: Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator
 
 **Goal:** turn a validated `Dataset` into a deterministic `Problem`, provide one shared `Solution` representation, one shared `evaluate(problem, solution)` cost function, an incremental `delta` evaluator, and an independent `verify(problem, solution)` checker. GA, SA, repair and the GUI must all use these same interfaces.
 
@@ -373,11 +373,21 @@ Cost(x) = config.hard_weight * HV(x) + sum_i config.weights[f"S{i}"] * P_i_tilde
 7. `model/verify.py` — independent full checker.
 8. `tests/test_constraints.py` — hand-built violations, domain checks, delta-vs-full, verify-vs-evaluate.
 
-#### Open decisions to confirm before freezing Spec 2
+#### Resolved decisions for Spec 2
 
-- Whether `reserved_blocks` stay soft (S9) or become a hard domain filter after the advisor meeting.
-- Whether Friday break is hard or soft for the base dataset (`friday_break_is_hard` currently defaults to `false`).
-- Exact S3 formulation for rewarding `preferred` slots versus penalising `avoid` slots.
-- Exact S6 mean: per teacher across teaching days only, or across all configured days.
-- S10 semantics: per-day versus per-week interpretation of `no_first_slot`, `no_last_slot` and `free_day`.
-- Whether `Placement.room_idx` is an index into `problem.room_ids` (recommended for solver speed) or a room id string.
+- The decisions are resolved by `specs/spec_2_model_constraints.md` D1–D9 and
+  should be treated as authoritative: reserved blocks are soft; Friday break
+  follows `friday_break_is_hard`; S3/S6/S10 use the definitions in that spec;
+  room placements use integer indices; sessions are 1-based; H1/H2/H4 count
+  pair incidents per resource and slot; max daily slots is optional H10.
+
+### 8.3 Spec 2 implementation snapshot
+
+- Implemented: deterministic events and indexing, domain filtering/diagnostics,
+  solution/move APIs, occupancy tables, H1/H2/H4/H10 evaluation, S1–S11,
+  weight profiles, random initialization, support helpers, and an independent
+  verifier.
+- Remaining exit-gate work: affected-entity incremental delta evaluation and
+  its performance target (the current exact `delta`/`delta_total` use full
+  recomputation), broader micro-case/cache-drift tests, and the seeded
+  base-dataset feasibility witness.

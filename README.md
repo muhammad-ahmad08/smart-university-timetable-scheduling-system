@@ -3,8 +3,10 @@
 Assignment 3 (Complex Computing Problem) — automated university timetable
 scheduling with a Genetic Algorithm and Simulated Annealing.
 
-This repository currently implements **Spec 1: Core Data Models, Synthetic
-Dataset Generator & Validation Loader**.
+The repository implements **Spec 1** and the core **Spec 2** timetable model:
+deterministic event expansion, legal domains, solution/move primitives,
+constraint evaluation and independent verification. Solver specs are still
+future work.
 
 ## Setup
 
@@ -61,7 +63,10 @@ The tests cover:
 - dirty-value normalisation,
 - generator/scaler validation and determinism,
 - ZIP round-tripping,
-- the generator CLI.
+- the generator CLI,
+- deterministic Spec 2 expansion/domains and the base 255-event problem,
+- hard-constraint agreement between evaluation and independent verification,
+- move/delta purity and seeded initialization.
 
 ## Public data API
 
@@ -80,5 +85,23 @@ from timetabler.data import (
 - `scale_dataset(base, factor, seed=42) -> Dataset` for `factor in {0.5, 1.0, 1.5}`
 - `export_dataset(dataset, out_dir) -> Path`
 
-The next spec builds `Problem`/`Solution`, event expansion, domains and the
-shared constraint evaluator on top of this `Dataset`.
+## Build and evaluate a problem
+
+```python
+from timetabler.data import load_dataset
+from timetabler.model import build_problem, random_solution, verify
+from timetabler.constraints import evaluate
+
+dataset, report = load_dataset("data/base")
+if dataset is None:
+    raise ValueError(report)
+problem = build_problem(dataset)
+solution = random_solution(problem, seed=42)
+cost = evaluate(problem, solution)
+verification = verify(problem, solution)
+```
+
+`evaluate` is the shared objective used by later solvers. `verify` independently
+rechecks feasibility before a timetable is treated as final. `delta` and
+`delta_total` currently use exact full recomputation as their correctness
+reference; affected-entity incremental performance is a remaining Spec 2 task.
