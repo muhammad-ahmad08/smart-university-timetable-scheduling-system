@@ -107,6 +107,14 @@ def test_each_move_kind_matches_full_recompute(tiny_problem, move) -> None:
     assert actual.hard_by_type == expected.hard_by_type
     assert actual.soft_raw == expected.soft_raw
     assert actual.total == pytest.approx(expected.total, abs=1e-9)
+    assert actual.soft_normalized == pytest.approx(expected.soft_normalized, abs=1e-9)
+    assert actual.soft_weighted == pytest.approx(expected.soft_weighted, abs=1e-9)
+    assert actual.per_teacher == pytest.approx(expected.per_teacher, abs=1e-9)
+    assert actual.per_section == pytest.approx(expected.per_section, abs=1e-9)
+    quick = delta_total(tiny_problem, solution, move)
+    assert quick.legal
+    assert quick.new_hv == expected.hard_violations
+    assert quick.new_total == pytest.approx(expected.total, abs=1e-9)
 
 
 def test_soft_terms_are_nonnegative_and_bounded(tiny_problem) -> None:

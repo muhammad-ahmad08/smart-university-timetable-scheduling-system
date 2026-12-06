@@ -80,7 +80,10 @@ def evaluate(problem, solution: Solution) -> CostBreakdown:
             per_section[sid] += (section_raw.get(sid, {}).get(term, 0.0) / denominator * problem.config.weights.get(term, 0.0)) if denominator else 0.0
     # S2 attribution sums exactly to its global term; other terms are intentionally not attributed.
     total = hard_penalty + sum(weighted.values())
-    return CostBreakdown(hard_violations, hard_penalty, raw, normalized, weighted, total, per_teacher, per_section, hard_by_type)
+    result = CostBreakdown(hard_violations, hard_penalty, raw, normalized, weighted, total, per_teacher, per_section, hard_by_type)
+    cache.breakdown = result
+    solution._cache = cache
+    return result
 
 
 def _hard_incidents_for(problem, occupancy, entity_id: str, kind: str) -> int:

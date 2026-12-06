@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 from typing import Literal, TYPE_CHECKING
 
 import numpy as np
@@ -21,9 +22,19 @@ class EvalCache:
     teacher_occ: np.ndarray
     section_occ: np.ndarray
     room_occ: np.ndarray
+    signature: tuple[Placement, ...] | None = None
+    problem_key: tuple[object, ...] | None = None
+    breakdown: object | None = None
 
     def clone(self) -> EvalCache:
-        return EvalCache(self.teacher_occ.copy(), self.section_occ.copy(), self.room_occ.copy())
+        return EvalCache(
+            self.teacher_occ.copy(),
+            self.section_occ.copy(),
+            self.room_occ.copy(),
+            self.signature,
+            self.problem_key,
+            deepcopy(self.breakdown),
+        )
 
 
 @dataclass
@@ -86,7 +97,13 @@ def build_cache(problem: Problem, solution: Solution) -> EvalCache:
             room[room_idx, slot] += 1
             for sid in event.section_ids:
                 section[problem.section_index[sid], slot] += 1
-    return EvalCache(teacher, section, room)
+    return EvalCache(
+        teacher,
+        section,
+        room,
+        signature=tuple(solution.placements),
+        problem_key=(id(problem), problem.config.hard_weight, tuple(sorted(problem.config.weights.items()))),
+    )
 
 
 def _resulting_placements(problem: Problem, solution: Solution, move: Move) -> list[Placement]:
@@ -162,8 +179,14 @@ def apply_move_inplace(problem: Problem, solution: Solution, move: Move) -> Undo
     if not is_legal_move(problem, solution, move):
         raise IllegalMoveError(f"illegal move: {move}")
     token = UndoToken(tuple(solution.placements), solution._cache.clone() if solution._cache else None)
+    # Keep a valid cost snapshot alongside the rebuilt occupancy cache so the
+    # next SA proposal can obtain its baseline in O(1).
+    from timetabler.constraints.delta import delta
+
+    updated_breakdown = delta(problem, solution, move)
     solution.placements = _resulting_placements(problem, solution, move)
     solution._cache = build_cache(problem, solution)
+    solution._cache.breakdown = updated_breakdown
     return token
 
 
