@@ -99,16 +99,38 @@ def _incremental_breakdown(problem, solution, move):
     section_occ = old_cache.section_occ.copy()
     room_occ = old_cache.room_occ.copy()
     occupancy = (teacher_occ, section_occ, room_occ)
+    touched_teacher_cells: set[tuple[int, int]] = set()
+    touched_section_cells: set[tuple[int, int]] = set()
+    touched_room_cells: set[tuple[int, int]] = set()
     for idx in changed:
+        event = problem.events[idx]
+        for placement in (solution.placements[idx], placements_after[idx]):
+            start, room_idx = placement
+            if not 0 <= room_idx < len(problem.room_ids):
+                continue
+            for slot in range(max(0, start), min(problem.config.total_slots, start + event.duration)):
+                touched_teacher_cells.add((problem.teacher_index[event.teacher_id], slot))
+                touched_room_cells.add((room_idx, slot))
+                touched_section_cells.update((problem.section_index[sid], slot) for sid in event.section_ids)
         _adjust_event_occupancy(problem, occupancy, idx, solution.placements[idx], -1)
         _adjust_event_occupancy(problem, occupancy, idx, placements_after[idx], 1)
 
-    hard_by_type = {
-        "H1": _pair_incidents(teacher_occ),
-        "H2": _pair_incidents(room_occ),
-        "H4": _pair_incidents(section_occ),
-        "H10": 0,
-    }
+    hard_by_type = dict(current.hard_by_type)
+    teacher_incident_deltas: dict[str, int] = {}
+    section_incident_deltas: dict[str, int] = {}
+    for row_idx, slot in touched_teacher_cells:
+        difference = comb(int(teacher_occ[row_idx, slot]), 2) - comb(int(old_cache.teacher_occ[row_idx, slot]), 2)
+        hard_by_type["H1"] += difference
+        teacher_id = problem.teacher_ids[row_idx]
+        teacher_incident_deltas[teacher_id] = teacher_incident_deltas.get(teacher_id, 0) + difference
+    for row_idx, slot in touched_room_cells:
+        hard_by_type["H2"] += comb(int(room_occ[row_idx, slot]), 2) - comb(int(old_cache.room_occ[row_idx, slot]), 2)
+    for row_idx, slot in touched_section_cells:
+        difference = comb(int(section_occ[row_idx, slot]), 2) - comb(int(old_cache.section_occ[row_idx, slot]), 2)
+        hard_by_type["H4"] += difference
+        section_id = problem.section_ids[row_idx]
+        section_incident_deltas[section_id] = section_incident_deltas.get(section_id, 0) + difference
+    hard_by_type["H10"] = 0
     new_hv = sum(hard_by_type.values())
     raw = dict(current.soft_raw)
     affected_teachers = {problem.events[idx].teacher_id for idx in changed}
@@ -183,18 +205,14 @@ def _incremental_breakdown(problem, solution, move):
     )
     per_teacher = dict(current.per_teacher)
     for teacher_id in affected_teachers:
-        old_incidents = _pair_incidents(old_cache.teacher_occ[problem.teacher_index[teacher_id]])
-        new_incidents = _pair_incidents(teacher_occ[problem.teacher_index[teacher_id]])
-        per_teacher[teacher_id] += problem.config.hard_weight * (new_incidents - old_incidents)
+        per_teacher[teacher_id] += problem.config.hard_weight * teacher_incident_deltas.get(teacher_id, 0)
         for term, difference in teacher_raw_deltas.get(teacher_id, {}).items():
             norm = problem.soft_norms.get(term, 0.0)
             if norm > 0:
                 per_teacher[teacher_id] += difference / norm * problem.config.weights.get(term, 0.0)
     per_section = dict(current.per_section)
     for section_id in affected_sections:
-        old_incidents = _pair_incidents(old_cache.section_occ[problem.section_index[section_id]])
-        new_incidents = _pair_incidents(section_occ[problem.section_index[section_id]])
-        per_section[section_id] += problem.config.hard_weight * (new_incidents - old_incidents)
+        per_section[section_id] += problem.config.hard_weight * section_incident_deltas.get(section_id, 0)
         for term, difference in section_raw_deltas.get(section_id, {}).items():
             norm = problem.soft_norms.get(term, 0.0)
             if norm > 0:
@@ -229,10 +247,6 @@ def _baseline_cost(problem, solution) -> CostBreakdown:
         return evaluate(problem, solution)
     finally:
         solution._cache = previous
-
-
-def _pair_incidents(occupancy) -> int:
-    return int(sum(comb(int(value), 2) for value in occupancy.flat))
 
 
 def _adjust_event_occupancy(problem, tables, event_idx, placement, amount):
