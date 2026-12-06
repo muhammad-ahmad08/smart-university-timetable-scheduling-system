@@ -386,8 +386,11 @@ Cost(x) = config.hard_weight * HV(x) + sum_i config.weights[f"S{i}"] * P_i_tilde
 - Implemented: deterministic events and indexing, domain filtering/diagnostics,
   solution/move APIs, occupancy tables, H1/H2/H4/H10 evaluation, S1–S11,
   weight profiles, random initialization, support helpers, and an independent
-  verifier.
-- Remaining exit-gate work: affected-entity incremental delta evaluation and
-  its performance target (the current exact `delta`/`delta_total` use full
-  recomputation), broader micro-case/cache-drift tests, and the seeded
-  base-dataset feasibility witness.
+  verifier. `delta`/`delta_total` use affected-entity recomputation; the full
+  oracle is retained as `_delta_reference` (custom H10 hooks use that fallback).
+- The seeded greedy/min-conflicts witness reaches `HV == 0` on `data/base`.
+  Acceptance tests cover all five move kinds on random and near-feasible
+  solutions, plus 5,000 chained in-place moves with undo/cache checks every 500.
+- The local base-dataset performance smoke measures `evaluate` and checks that
+  `delta_total` is at least 5x faster; rerun it on the target machine before
+  reporting machine-specific timing.

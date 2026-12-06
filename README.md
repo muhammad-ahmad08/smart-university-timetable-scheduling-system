@@ -103,5 +103,10 @@ verification = verify(problem, solution)
 
 `evaluate` is the shared objective used by later solvers. `verify` independently
 rechecks feasibility before a timetable is treated as final. `delta` and
-`delta_total` currently use exact full recomputation as their correctness
-reference; affected-entity incremental performance is a remaining Spec 2 task.
+`delta_total` recompute only affected entities and resource/slot cells;
+`_delta_reference` retains the full-recompute oracle. Arbitrary custom H10 rules
+fall back to that oracle because their dependencies are user-defined.
+
+The seeded greedy/min-conflicts feasibility witness reaches `HV == 0` on
+`data/base`. Spec 2 acceptance tests compare all five move kinds on random and
+near-feasible schedules and exercise 5,000 chained in-place moves with undo.

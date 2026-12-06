@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from statistics import median
+from time import perf_counter
 
 import numpy as np
 import pytest
@@ -95,3 +97,33 @@ def test_11_five_thousand_chained_inplace_moves_and_undos(base_problem, near_fea
             full = evaluate(base_problem, solution)
             assert cached_breakdown.total == pytest.approx(full.total, abs=1e-9, rel=1e-9)
             assert cached_breakdown.hard_violations == full.hard_violations
+
+
+def test_15_delta_total_is_at_least_five_times_faster(base_problem):
+    """Keep the base-dataset incremental scalar evaluator meaningfully faster."""
+
+    rng = np.random.default_rng(771)
+    solution = random_solution(base_problem, 771)
+    evaluate(base_problem, solution)
+    moves = []
+    while len(moves) < 51:
+        move = sample_legal_move(base_problem, solution, rng, "relocate", attempts=40)
+        if move is not None:
+            moves.append(move)
+    for move in moves[:5]:
+        delta_total(base_problem, solution, move)
+    evaluate_times = []
+    for _ in range(51):
+        started = perf_counter()
+        evaluate(base_problem, solution)
+        evaluate_times.append((perf_counter() - started) * 1000)
+    delta_times = []
+    for move in moves:
+        started = perf_counter()
+        assert delta_total(base_problem, solution, move).legal
+        delta_times.append((perf_counter() - started) * 1000)
+    speedup = median(evaluate_times) / median(delta_times)
+    assert speedup >= 5.0, (
+        f"delta_total speedup {speedup:.2f}x < 5x; "
+        f"evaluate={median(evaluate_times):.3f}ms, delta_total={median(delta_times):.3f}ms"
+    )
