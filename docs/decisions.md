@@ -1,0 +1,478 @@
+# Decisions log — Spec 3 (GA + shared solver infrastructure)
+
+This file records the design decisions taken while implementing Spec 3, the two
+approved deviations from the written spec, and the profiling numbers required by
+acceptance criterion 9. It complements `CONTEXT.md` (frozen interfaces) and
+`specs/spec_3_genetic_algorithm.md` (requirements).
+
+---
+
+## 1. Scope
+
+Spec 3 delivers:
+
+- additive Spec 2 helpers (`current_cost`, `separable_soft_raw`,
+  `Solution.from_placements`, shared cache matching and occupancy adjustment);
+- `timetabler/solvers/common.py` — `ProgressEvent`, `SolveResult`, `StopReason`,
+  `EvalCounter`, `Budget`, `make_streams`, `history_sample`, `SolverContext`,
+  `build_context`, `LightOccupancy`, `vector_clash_counts`,
+  `conflict_event_indices`;
+- `timetabler/solvers/constructive.py` — greedy/randomised-greedy construction
+  and initial-population assembly;
+- `timetabler/solvers/ga_operators.py` — selection, elitism, crossover,
+  mutation, bounded repair, diversity;
+- `timetabler/solvers/ga.py` — parameter resolution, the generation loop, stop
+  reasons, result assembly and the frozen `solve` / `solve_from` API;
+- `tests/test_solvers.py`, extended static guards and `pytest.ini` markers;
+- `scripts/profile_ga.py` (manual profiling, intentionally not a pytest test).
+
+---
+
+## 2. Additive Spec 2 changes
+
+These are additive; no existing Spec 2 public behaviour changed.
+
+### 2.1 `current_cost(problem, solution) -> (total, hard_violations)`
+
+GA and repair move a solution in place and need its cost immediately. Rebuilding
+the full objective would dominate a generation. `current_cost` reads the cached
+`CostBreakdown` in O(1) and falls back to `evaluate` only when the cache is
+missing or stale (checked with `cache_matches`). It therefore always agrees with
+`evaluate(...).total/.hard_violations`; this is tested on base.
+
+### 2.2 `separable_soft_raw(problem, event_idx, placement)`
+
+S3, S7, S8, S9 and S11 depend on exactly one event and its placement. The scalar
+helper is now the single implementation used by `evaluate_soft`-equivalent paths
+and by the delta evaluator; `delta.py`'s former private `_event_terms` was
+removed. A test sums the helper over all events on 200 random base solutions and
+compares with `evaluate`'s raw values (max observed S11 floating error 1.8e-13,
+well inside 1e-9).
+
+### 2.3 `Solution.from_placements` and `cache_matches`
+
+- `Solution.from_placements(placements)` converts a list/tuple/numpy row into a
+  `Solution` with `_cache=None`; solver code never hand-constructs `Solution`
+  with a stale cache.
+- `cache_matches(problem, solution, cache)` centralises the three-part cache
+  validity check (identity of placements, `id(problem)`, current weights). Both
+  `delta` and `current_cost` use it, so "stale cache" cannot be defined two
+  different ways.
+
+### 2.4 `adjust_event_occupancy`
+
+The teacher/section/room cell update used by the delta evaluator was moved into
+`model/solution.py` and exported. The delta evaluator and
+`apply_move_inplace` now share it, which is what keeps their occupancy tables
+bit-identical.
+
+### 2.5 Reference implementations retained for tests
+
+- `constraints/moves.py::_conflict_events_reference` — the original O(n²)
+  pairwise conflict scan.
+- `model/solution.py::_apply_move_inplace_reference` — the original full-rebuild
+  path for in-place moves.
+
+Both are private and only used by tests as oracles. They are not part of the
+solver API.
+
+---
+
+## 3. Approved deviations
+
+### D1 — conflict extraction from occupancy tables
+
+**Decision.** `conflict_events` (Spec 2, public) is now derived from the
+occupancy cache in O(events × duration). The original pairwise scan is kept as
+`_conflict_events_reference`.
+
+**Why.** The old implementation took ~41 ms per call on `data/base` because it
+did `combinations(255, 2)` three times. Repair calls conflict extraction on
+every step, so the old version would have made bounded repair unusable. The new
+version takes ~0.75 ms warm (including cache validation) and returns identical
+event indices, including H10 rule violations.
+
+**Tests.** `_conflict_events_reference` is compared with the fast version on 20
+random base solutions and the near-feasible fixture in
+`tests/test_constraints.py`. `timetabler/solvers/common.py::conflict_event_indices`
+performs the same scan from `LightOccupancy` so Spec 4 (SA) can reuse it without
+building a `Solution` cache; it is compared with the O(n²) oracle on 20 random
+solutions and the near-feasible fixture in `tests/test_solvers.py`.
+
+**H10 fallback.** Custom H10 rules cannot be inferred from occupancy. Both
+`conflict_events` and `conflict_event_indices` fold in rule violations (the
+public function directly; the solver-local one delegates to `conflict_events`
+when `ctx.has_h10_rules`). Repair additionally checks `delta_total` before
+accepting a move in H10 mode, so the "HV never increases" guarantee holds even
+when the vectorised score cannot see a custom rule.
+
+### D2 — incremental cache update in `apply_move_inplace`
+
+**Decision.** `apply_move_inplace` updates every cache field incrementally:
+
+- the three occupancy tables by subtracting the old cells and adding the new
+  ones (`adjust_event_occupancy`);
+- the signature from the resulting placements;
+- the cached `CostBreakdown`, including its per-teacher and per-section tables,
+  from the incremental delta evaluator.
+
+The previous full-rebuild implementation is kept as
+`_apply_move_inplace_reference`.
+
+**Why.** The old path rebuilt all occupancy tables and then called `delta`; it
+measured ~1.43 ms per move on base. The incremental path measures ~0.74–0.90 ms.
+Mutation applies several moves per child and repair applies up to 20, so this is
+a direct generation-time saving.
+
+**Equality guarantee.** A test applies 100 moves of every kind from both a
+random and a near-feasible solution to two clones, once through the incremental
+path and once through the reference path, and compares every cache field:
+three occupancy arrays, signature, problem key and every `CostBreakdown` field
+(hard violations, hard-by-type, raw/normalised/weighted soft terms, total,
+per-teacher and per-section). Each fast-path result is also compared with a
+fresh `build_cache` + `evaluate`. The existing 5,000-move chained test
+(including undo steps) now performs the same full-field check at every 500-move
+checkpoint.
+
+---
+
+## 4. Solver architecture
+
+### 4.1 `build_context`
+
+`SolverContext` stores per-event int32 domain arrays (`dom_start`, `dom_room`),
+per-event duration offsets, and `dom_static` — the weighted S3/S7/S8/S9/S11 cost
+of every placement. `dom_static` is computed vectorised (the scalar helper would
+be called tens of thousands of times per construction) and is cross-checked
+against `separable_soft_raw` weighted/normalised for every placement of every
+event on base.
+
+`build_context` takes ~49–76 ms on base (machine-dependent). It is built once
+per `solve`; the context is passed explicitly to operators, never cached at
+module level keyed on `id(problem)`.
+
+### 4.2 Constructive seeding
+
+- Events are ordered by `most_constrained_order` with optional stable jitter.
+- For each event, every placement is scored with
+  `W_H * vector_clash_counts + dom_static`, and the choice is drawn from the
+  best `rcl_size` distinct scores.
+- `greedy_solution` is RCL 1 with no jitter and is seed-independent.
+- `rcl_size=1, order_noise=0` is tested to equal `greedy_solution`.
+- `initial_population` uses `ceil(constructive_fraction * size)` constructive
+  individuals, cycling RCL sizes `{2, 3, 4}` and order noise `{0.05, 0.1, 0.2}`;
+  the rest are `random_solution`. Per-individual seeds come from the `"init"`
+  stream only.
+- `solve_from` uses warm-start solutions first, pads with fresh individuals and
+  truncates at `population`.
+
+Measured on base: greedy ~20–22 ms; randomised constructive ~38–42 ms per
+individual; constructive mean HV ~18–20 vs random ~250.
+
+### 4.3 Selection and elitism
+
+- Tournament selection returns the minimum-cost of `k` uniform contestants;
+  ties resolve to the lower index. Roulette uses fitness `1/(1+cost)`, which
+  applies little pressure within one HV level and strong pressure across levels
+  (documented in the operator docstring).
+- `elite_indices` is a stable argsort, so ties resolve by lower index.
+- `copy_elites` copies placements and shares the already-built cache. Elites are
+  never mutated in place (only children are), so sharing is safe and avoids a
+  deep copy of the per-entity breakdown each generation.
+- `elite_count = ceil(elite_frac * population)`; `elite_frac=0` disables elitism
+  while best-so-far is still tracked.
+
+### 4.4 Crossover
+
+- With probability `1 - p_c`, children are clones of the parents.
+- Otherwise, `crossover_mix` selects section-block or uniform.
+- Section-block exchanges every event that touches at least one chosen section;
+  a shared elective follows the "any section in S" rule. A non-empty proper
+  subset of sections is drawn; if the dataset has fewer than two sections the
+  fallback is uniform.
+- Every child gene is therefore in-domain and equals one parent's gene for that
+  event (tested).
+
+### 4.5 Mutation
+
+- Each gene is selected with probability `p_m`; a kind is drawn from
+  `mutation_mix` (`relocate 0.40, room 0.15, day 0.15, swap 0.20, lab_swap 0.10`).
+- Legality is delegated to Spec 2's `sample_legal_move`; the operator never
+  duplicates domain rules.
+- If a kind returns no legal move, `relocate` is tried; if that also fails the
+  gene is counted in `mutation_failed`.
+- Every applied move counts one delta evaluation and updates the solver's
+  `LightOccupancy` plus the solution cache.
+- When adaptive mutation is enabled and the previous generation's diversity is
+  below `diversity_threshold`, `p_m_eff = min(3 * p_m, 0.2)` for that
+  generation.
+
+### 4.6 Bounded repair
+
+- Only conflicted events are considered, chosen uniformly from
+  `conflict_event_indices`.
+- Candidates are scored by `W_H * clash_count + dom_static`, excluding the
+  event's own contribution at its current cells.
+- The current placement is always in the candidate set, so the chosen key is
+  never worse than staying put. `dom_static` is bounded by the sum of soft
+  weights (~42) while `W_H = 1000`, so a lower key cannot hide an extra hard
+  violation; this is the proof behind "HV never increases". The H10 fallback
+  additionally checks `delta_total`.
+- At most `repair_steps` events are examined; failing to reach HV 0 keeps the
+  partial improvement (Lamarckian, penalty fallback).
+
+Measured on base: ~36–46 ms per repaired child (20 steps).
+
+### 4.7 Diversity
+
+Mean normalised pairwise Hamming distance over genes, computed from per-gene
+allele counts:
+
+`d = mean_g (n² − Σ_a c_{g,a}²) / (n(n−1))`
+
+This is O(population × events) instead of O(population² × events) and is tested
+against brute-force pairwise Hamming on small populations.
+
+### 4.8 Evaluation counting
+
+- One full evaluation = one cache build / `evaluate` / cold `current_cost`.
+- One delta evaluation = one `delta_total` call or one applied in-place move
+  whose updated cost is used.
+- `EvalCounter.total = full + delta`; `SolveResult` reports all three.
+- `Budget.exhausted()` checks `max_evaluations` first (deterministic) and then
+  the wall-clock deadline. The driver checks after every counted evaluation,
+  including during construction, mutation and repair, so
+  `max_evaluations = N` stops with exactly `N`.
+
+### 4.9 History, callback, determinism
+
+- GA history columns are exactly the Spec 3 columns:
+  `generation, evaluations, elapsed_s, best_cost, mean_cost, worst_cost,
+  best_hv, best_soft, diversity, feasible_count`.
+- Generation 0 is logged after the initial population is evaluated.
+- `history_sample` keeps the first row, last row and the first feasible row,
+  plus an evenly spaced subset, capped at 2000 rows.
+- Callbacks fire at generation 0 and every `callback_every` generations. Only
+  `False` stops the run; `None` continues; exceptions propagate.
+- Stop reasons: `max_generations`, `time_budget`, `max_evaluations`,
+  `stagnation`, `callback_stop`.
+- A run stopped by `time_budget` is flagged `deterministic=False`;
+  `evals_to_first_feasible` is the reproducible twin of
+  `time_to_first_feasible_s`.
+
+**Interpretation note (timing vs determinism).** `elapsed_s` is a fixed history
+column and is inherently wall-clock dependent. “Identical history” in the
+determinism test therefore compares every search-state column and excludes only
+`elapsed_s`. This keeps the CSV useful for Spec 7 runtime plots while preserving
+bit-for-bit reproducibility of placements, costs, diversity, feasibility counts
+and evaluation counts. Timing never feeds a search decision.
+
+### 4.10 Result assembly
+
+`SolveResult` carries:
+
+- `best_solution`, recomputed `best_cost` (fresh `evaluate`) and a fresh
+  `verification`;
+- `feasible == verification.is_feasible`;
+- history, runtime, seed, resolved params;
+- full/delta/total evaluations, stop reason, first-feasible time/evaluations,
+  determinism flag;
+- `extra`: init statistics, operator statistics, per-phase timing, final
+  population statistics, effective `p_m`, warm-start count.
+
+If `evaluate(...).hard_violations != verification.hard_violations` for the final
+domain-legal solution, the solver raises `AssertionError`. `to_dict()` contains
+no placements.
+
+---
+
+## 5. Spec 3 parameter decisions (A1–A5)
+
+| # | Decision | Value | Notes |
+| :--- | :--- | :--- | :--- |
+| A1 | Fraction of children repaired | `repair_fraction = 0.5` (profile-driven; see §7.4) | `0` disables repair |
+| A2 | Mutation weights | `0.40 / 0.15 / 0.15 / 0.20 / 0.10` | relocate / room / day / swap / lab_swap |
+| A3 | Crossover split | `crossover_mix = 0.5` | equal section-block/uniform probability |
+| A4 | Warm start | `solve_from(..., initial_population=...)` keyword-only | keeps `solve` frozen |
+| A5 | Equal-budget mode | `max_evaluations` primary; wall-clock secondary | deterministic vs flagged |
+
+---
+
+## 6. Microbenchmarks (pre-profiling, this machine)
+
+These are single-call means on `data/base`; they explain the optimization
+decisions and are not CI assertions.
+
+| Operation | Before | After |
+| :--- | ---: | ---: |
+| `evaluate` | ~5.8–7.5 ms | unchanged |
+| `delta_total` | ~0.48–0.58 ms | unchanged |
+| `apply_move_inplace` | ~1.43–1.56 ms | ~0.74–0.90 ms |
+| `conflict_events` | ~41 ms | ~0.75 ms |
+| `build_context` | — | ~49–76 ms |
+| `vector_clash_counts` | — | ~0.07 ms/event |
+| constructive build | — | ~38–42 ms |
+| repair (20 steps) | — | ~36–46 ms/child |
+
+---
+
+## 7. Profiling report — `data/base`, 60 s
+
+Produced by `python scripts/profile_ga.py --time-budget 60`
+(raw output: `profiling/ga_profile.txt`, JSON: `profiling/ga_profile.json`).
+Machine and load affect absolute numbers; the decisions below use relative
+comparisons and feasibility counts.
+
+### 7.1 Constructive seeding and generation 0
+
+Measured with population 50, `repair_steps = 20`, seed 0:
+
+| Metric | Value |
+| :--- | ---: |
+| constructive mean HV | 19.94 |
+| constructive min HV | 7 |
+| HV after one repair pass (mean) | 7.42 |
+| HV after one repair pass (min) | 0 |
+| seeded individuals reaching HV 0 | 9 / 50 (18%) |
+| repair time | 35.8 ms/child |
+| greedy build time | ~20–22 ms (microbenchmark) |
+
+**Verdict:** constructive seeding alone does **not** make generation 0
+feasible; the best seeded individual still has HV 7. One bounded-repair pass
+over the same individuals makes 18% feasible and lowers the mean HV from 19.94
+to 7.42. The full GA reaches HV 0 at generation 1 because it repairs a whole
+generation of children, not because its starting population was already
+feasible.
+
+### 7.2 Population 50 vs 100
+
+Both runs used seed 0 and stopped on `time_budget` at ~60.1 s.
+
+| `population` | generations in 60 s | evaluations | best HV after gen 0 | first feasible gen | best HV | best soft cost |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 42 | 29,268 | 7 | 1 | 0 | **10.971** |
+| 100 | 17 | 25,508 | 7 | 1 | 0 | 12.274 |
+
+Population 50 produced 2.5x more generations and a 10.6% lower soft cost, while
+both reached HV 0 at generation 1. This is the justification for lowering the
+default `population` from the PRD's 100 to **50**.
+
+### 7.3 Per-phase timing
+
+| Phase | population 50 (s) | population 100 (s) |
+| :--- | ---: | ---: |
+| init (construction + evaluation) | 1.21 | 2.63 |
+| selection | 0.11 | 0.10 |
+| crossover | 0.16 | 0.15 |
+| cache build | 13.19 | 12.30 |
+| mutation | 11.74 | 10.85 |
+| repair | 33.13 | 33.66 |
+| bookkeeping | 0.29 | 0.18 |
+
+Repair dominates (~55% of the 60 s), followed by cache builds and mutation.
+Selection and crossover are negligible, so further tuning should target repair
+cost/quality before selection operators.
+
+### 7.4 `repair_fraction` sweep
+
+Population 50, 60 s per run, seeds 0–2:
+
+| `repair_fraction` | feasible seeds | best HV when infeasible | mean best soft cost | mean generations |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.00 | 0 / 3 | 7, 10, 7 (mean 8.0) | 7,013–10,014 (penalty) | 95.3 |
+| 0.25 | 3 / 3 | — | 11.387 | 59.7 |
+| 0.50 | 3 / 3 | — | **11.075** | 44.0 |
+
+Repair is essential: with it off, the GA runs ~95 generations but never reaches
+HV 0, because mutation and crossover alone cannot remove all clashes.
+`0.25` and `0.5` both reach HV 0 on every seed; `0.5` gives the better mean soft
+cost (11.075 vs 11.387) with comparable first-feasible generations (0.5:
+1–4; 0.25: 1–10). The default therefore stays **`repair_fraction = 0.5`**.
+
+### 7.5 `scaled_150` timing
+
+`data/scaled_150` has 384 events. Population 50, seed 0:
+
+| Metric | Value |
+| :--- | ---: |
+| `build_context` | 105.6 ms |
+| constructive build | 58.0 ms |
+| `evaluate` | 10.6 ms |
+| one generation (total, including init) | 4.259 s |
+| init phase | 2.07 s |
+| cache build | 0.46 s |
+| mutation | 0.48 s |
+| repair | 1.04 s |
+| best HV after that generation | 4 |
+
+The scaled dataset is roughly 1.5x the events and ~1.7x the `evaluate` time.
+Including initialization, one generation at population 50 costs ~4.3 s; after
+init the per-generation cost is ~2.2 s, so a 60 s budget yields roughly 25–27
+generations. This is still enough to make progress, but Spec 7 should report the
+lower generation count for scaled runs rather than promise the base-dataset
+rate.
+
+### 7.6 10-seed feasibility
+
+Population 50, `repair_fraction = 0.5`, 60 s per seed:
+
+| Metric | Result |
+| :--- | ---: |
+| seeds reaching HV 0 | **10 / 10** (seeds 0–9) |
+| worst best-HV | 0 |
+| mean best soft cost | 11.07 |
+| mean generations | 43.3 |
+| first-feasible generation range | 1–4 (mean 2.3) |
+
+Acceptance criterion 10 (at least 9 of 10 seeds feasible) passes.
+
+### 7.7 Final default decisions
+
+- **Default `population` = 50.** Lowered from 100 because 50 produced more
+  generations and a lower soft cost in the same 60 s, with the same
+  first-feasible generation.
+- **`repair_fraction` = 0.5.** Kept (see §7.4); repair is required for
+  feasibility, and 0.5 gives the best measured mean soft cost.
+- **Generation 0 verdict.** Constructive seeding + one repair pass reaches HV 0
+  for only 9/50 (18%) individuals, so it does **not** make generation 0
+  feasible by itself. The full GA reaches HV 0 at generation 1, and 10/10 seeds
+  reach HV 0 within 60 s.
+- All other defaults (A2, A3 and the parameter table in
+  `timetabler/solvers/ga.py::DEFAULT_PARAMS`) are unchanged.
+
+---
+
+## 8. Test coverage map
+
+| Spec test | Location |
+| :--- | :--- |
+| 1 params | `tests/test_solvers.py::test_resolve_params_defaults_and_validation` |
+| 2 separable terms / `current_cost` | `test_separable_terms_sum_to_full_evaluation`, `test_current_cost_reads_cache_and_matches_evaluate` |
+| 3 context / vector clashes / solver conflicts | `test_dom_static_matches_scalar_separable_cost`, `test_vector_clash_counts_matches_clash_count_for`, `test_conflict_event_indices_matches_pairwise_reference` |
+| 4 constructive | `test_constructive_solutions_are_legal_and_reproducible`, `test_constructive_beats_random_and_is_fast` |
+| 5 initial population / warm start | `test_initial_population_is_reproducible_and_sized`, `test_ga_warm_start_pads_and_truncates` |
+| 6 selection / elites | `test_tournament_selection_ties_and_elites`, `test_roulette_favours_lower_cost`, `test_pick_parents_returns_distinct_indices` |
+| 7 crossover | `test_crossover_children_are_in_domain_and_parent_genes`, `test_crossover_pc_zero_clones_and_mix_selects_operator`, `test_section_block_follows_any_section_rule` |
+| 8 mutation | `test_mutation_zero_probability_is_a_no_op`, `test_mutation_stays_in_domain_and_keeps_cache_fresh`, `test_mutation_zero_weight_kinds_are_never_used`, `test_mutation_lab_swap_falls_back_on_theory_events`, `test_mutation_lab_swap_falls_back_without_labs` |
+| 9 repair | `test_repair_removes_hand_built_clash`, `test_repair_never_increases_hv_over_random_children`, `test_repair_is_deterministic_given_its_stream`, `test_repair_fraction_zero_records_zero_attempts` |
+| 10 diversity | `test_diversity_matches_bruteforce_hamming` |
+| 11 determinism | `test_ga_is_deterministic_for_the_same_seed`, `test_ga_time_budget_is_flagged_non_deterministic` |
+| 12 stop reasons | `test_ga_stop_reasons` |
+| 13 result schema | `test_ga_result_schema_and_history_invariants` |
+| 14 ablations | `test_ga_ablations_run` |
+| 15 tiny end-to-end | `test_ga_reaches_feasibility_on_tiny_dataset` |
+| 16 base integration (`slow`) | `test_base_run_is_verified_and_reports` |
+| 17 static guards | extended `test_no_global_random.py`, `test_no_forbidden_imports.py` |
+
+---
+
+## 9. Open items / handoff
+
+- Spec 4 should import shared types from `timetabler.solvers` and pass its own
+  stream names through `make_streams(seed, names)`.
+- Spec 5 can reuse `LightOccupancy`, `conflict_event_indices`,
+  `vector_clash_counts`, `repair` and `solve_from`.
+- Spec 7 should use `max_evaluations` for deterministic E1–E4 comparisons and
+  `time_budget_s` for equal-time runs; `operator_stats` and `timing` are already
+  in `extra`.
+- The `slow` base test is excluded with `pytest -m "not slow"`.

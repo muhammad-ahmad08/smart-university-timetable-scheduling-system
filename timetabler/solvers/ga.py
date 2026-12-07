@@ -40,7 +40,7 @@ from timetabler.solvers.ga_operators import (
 )
 
 DEFAULT_PARAMS: dict[str, Any] = {
-    "population": 100,
+    "population": 50,
     "generations": 500,
     "p_c": 0.8,
     "p_m": 0.02,

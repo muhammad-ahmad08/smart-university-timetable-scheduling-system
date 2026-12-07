@@ -3,10 +3,11 @@
 Assignment 3 (Complex Computing Problem) — automated university timetable
 scheduling with a Genetic Algorithm and Simulated Annealing.
 
-The repository implements **Spec 1** and the core **Spec 2** timetable model:
+The repository implements **Spec 1**, **Spec 2** and **Spec 3**:
 deterministic event expansion, legal domains, solution/move primitives,
-constraint evaluation and independent verification. Solver specs are still
-future work.
+constraint evaluation, independent verification, and a Genetic Algorithm with
+shared solver infrastructure (the Simulated Annealing spec builds on the same
+API).
 
 ## Setup
 
@@ -66,7 +67,16 @@ The tests cover:
 - the generator CLI,
 - deterministic Spec 2 expansion/domains and the base 255-event problem,
 - hard-constraint agreement between evaluation and independent verification,
-- move/delta purity and seeded initialization.
+- move/delta purity and seeded initialization,
+- Spec 3 solver infrastructure, constructive seeding, GA operators, stop
+  reasons, determinism, result schema and a tiny-dataset end-to-end run.
+
+The 60-second base integration test is marked `slow`:
+
+```bash
+pytest -m "not slow"   # fast suite
+pytest                 # includes the slow base integration run
+```
 
 ## Public data API
 
@@ -110,3 +120,87 @@ fall back to that oracle because their dependencies are user-defined.
 The seeded greedy/min-conflicts feasibility witness reaches `HV == 0` on
 `data/base`. Spec 2 acceptance tests compare all five move kinds on random and
 near-feasible schedules and exercise 5,000 chained in-place moves with undo.
+
+## Solve a timetable (Spec 3 GA)
+
+```python
+from timetabler.data import load_dataset
+from timetabler.model import build_problem, verify
+from timetabler.solvers import solve
+
+dataset, report = load_dataset("data/base")
+if dataset is None:
+    raise ValueError(report)
+problem = build_problem(dataset)
+
+result = solve(
+    problem,
+    {"population": 50, "time_budget_s": 60},
+    seed=0,
+)
+print(result.stop_reason)                  # time_budget
+print(result.best_cost.hard_violations)    # 0 means feasible
+print(result.best_cost.total)              # soft cost
+print(result.verification.is_feasible)     # independent check
+print(result.evaluations, result.full_evaluations, result.delta_evaluations)
+```
+
+`SolveResult` carries the best solution, a freshly recomputed cost and
+verification, the sampled history, evaluation counts, stop reason, first-feasible
+metadata and `extra` (initial-population stats, operator stats, per-phase
+timing). `result.to_dict()` is JSON-safe and contains no placements.
+
+### Warm start
+
+`solve_from` keeps the frozen `solve` signature and adds a keyword-only
+population:
+
+```python
+from timetabler.solvers import solve_from
+
+warm = solve_from(
+    problem,
+    {"population": 50, "max_evaluations": 20_000},
+    seed=1,
+    initial_population=[result.best_solution],
+)
+```
+
+Warm-start solutions are used first; the population is padded with fresh
+constructive/random individuals or truncated to `population`.
+
+### Parameters and callbacks
+
+`DEFAULT_PARAMS` is the authoritative default table (also used by the future GUI
+parameter panel). `resolve_params(None)` returns it; unknown or out-of-range
+keys raise `ValueError`. The algorithm defaults are recorded in
+`docs/decisions.md` (A1–A5), including the profile-driven choice of
+`population = 50` and `repair_fraction = 0.5`.
+
+```python
+from timetabler.solvers import ProgressEvent, solve
+
+def on_progress(event: ProgressEvent) -> bool:
+    print(event.step, event.best_hv, event.best_cost)
+    return True   # False stops the run; None also continues
+
+solve(problem, {"population": 50, "max_evaluations": 5_000}, seed=0, callback=on_progress)
+```
+
+Stop reasons are `max_generations`, `time_budget`, `max_evaluations`,
+`stagnation` and `callback_stop`. `max_evaluations = N` stops with exactly `N`
+counted evaluations. Runs stopped by a wall-clock budget are flagged
+`deterministic=False`; use `evals_to_first_feasible` as the reproducible twin of
+`time_to_first_feasible_s`.
+
+### Profiling
+
+```bash
+python scripts/profile_ga.py --time-budget 60
+```
+
+The script is intentionally not a pytest test (wall-clock assertions are flaky
+in CI). It prints generations reached for populations 50 and 100, per-phase
+timing, constructive-seeding HV, the first feasible generation, the
+`repair_fraction` sweep and the 10-seed feasibility result; pass `--json-out` to
+save the raw numbers. The measured report lives in `docs/decisions.md`.

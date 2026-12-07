@@ -16,7 +16,7 @@
 1. **No Off-the-Shelf Solvers:** Core search logic for GA, SA, and Repair **must be written from scratch** in pure Python / NumPy.
    - **Allowed libraries:** `numpy`, `pandas`, `pydantic`, `streamlit`, `plotly`, `matplotlib`, `pytest`, `scipy` (for statistical tests in experiments only).
    - **Forbidden imports in `timetabler/`:** `ortools`, `pulp`, `deap`, `pymoo`, `simanneal`, `python-constraint`, `optuna`, `z3`, `cvxpy`, or any external optimization/timetabling package. (Enforced via `tests/test_no_forbidden_imports.py`.)
-2. **Determinism:** Every stochastic function (dataset generation, initialization, GA, SA, repair) **must** accept an explicit integer `seed` and route all randomness through a local `random.Random(seed)` or `np.random.default_rng(seed)`. Never call global `random.*` or `np.random.*` without a seed.
+2. **Determinism:** Every stochastic function (dataset generation, initialization, GA, SA, repair) **must** accept an explicit integer `seed` and route all randomness through a local `random.Random(seed)`, `np.random.default_rng(seed)`, or streams spawned from `np.random.SeedSequence(seed)`. Never call global `random.*` or `np.random.*` without a seed.
 3. **Single Source of Truth for Evaluation:** GA, SA, Repair, and the GUI must all evaluate solutions using the exact same `Problem` model and `evaluate(problem, solution)` function.
 4. **UI Separation:** Zero algorithm or constraint logic inside `app/` (Streamlit). The GUI only calls public functions exposed by `timetabler/`.
 
@@ -42,12 +42,17 @@ repo/
 │   ├── model/                  # Spec 2: Event expansion, domain precomputation, Solution & occupancy tables
 │   ├── constraints/            # Spec 2: H1–H10, S1–S11, CostBreakdown, delta evaluator, verify()
 │   ├── solvers/
-│   │   ├── ga.py               # Spec 3: Genetic Algorithm
+│   │   ├── common.py           # Spec 3: shared types, budgets, seed streams, numpy mirrors
+│   │   ├── constructive.py     # Spec 3: seeded greedy construction / initial population
+│   │   ├── ga_operators.py     # Spec 3: selection, crossover, mutation, repair, diversity
+│   │   ├── ga.py               # Spec 3: Genetic Algorithm driver
 │   │   └── sa.py               # Spec 4: Simulated Annealing
 │   ├── repair/                 # Spec 5: 3-tier dynamic re-scheduling engine
 │   └── experiments/            # Spec 7: Headless CLI benchmark runner (E1–E9) & plot generator
 ├── app/
 │   └── streamlit_app.py        # Spec 6: 5-page Web GUI (Data, Solve, View/Export, Re-schedule, Analytics)
+├── scripts/
+│   └── profile_ga.py           # Manual GA profiling (not a pytest test)
 ├── runs/                       # Saved JSON run logs, CSV histories, and exported timetables
 └── tests/
     ├── test_no_forbidden_imports.py
@@ -394,3 +399,84 @@ Cost(x) = config.hard_weight * HV(x) + sum_i config.weights[f"S{i}"] * P_i_tilde
 - The local base-dataset performance smoke measures `evaluate` and checks that
   `delta_total` is at least 5x faster; rerun it on the target machine before
   reporting machine-specific timing.
+
+### 8.4 Spec 3 — GA and shared solver infrastructure
+
+**Goal:** the frozen shared solver API plus a from-scratch Genetic Algorithm
+whose evaluation, moves and verification all go through Spec 2.
+
+Implemented under `timetabler/solvers/`:
+
+| File | Responsibility |
+| :--- | :--- |
+| `common.py` | `ProgressEvent`, `SolveResult`, `StopReason`, `EvalCounter`, `Budget`, `make_streams`, `history_sample`, `SolverContext`, `build_context`, `LightOccupancy`, `vector_clash_counts`, `conflict_event_indices`. |
+| `constructive.py` | Seeded randomised-greedy construction (`constructive_solution`, `greedy_solution`) and `initial_population`. |
+| `ga_operators.py` | Tournament/roulette selection, elitism, section-block/uniform crossover, five-kind mutation, bounded min-conflicts repair, closed-form diversity. |
+| `ga.py` | `DEFAULT_PARAMS`, `resolve_params`, `solve`, `solve_from`, generation loop, stop reasons and result assembly. |
+
+Public API (Spec 4/5/6/7 import these; do not redefine them):
+
+```python
+from timetabler.solvers import (
+    DEFAULT_PARAMS, resolve_params, solve, solve_from,
+    ProgressEvent, SolveResult, StopReason,
+    EvalCounter, Budget, make_streams, history_sample,
+    SolverContext, build_context, LightOccupancy,
+    vector_clash_counts, conflict_event_indices,
+    constructive_solution, greedy_solution, initial_population,
+    repair, mutate, crossover, diversity,
+)
+
+result = solve(problem, {"population": 50, "time_budget_s": 60}, seed=0)
+```
+
+**Frozen signature.** `solve(problem, params, seed, callback=None) ->
+SolveResult`; `solve_from` keeps it and adds the keyword-only
+`initial_population=...`. Do not change these across specs.
+
+**Decisions A1–A3 (also in `docs/decisions.md`):**
+
+- A1 `repair_fraction = 0.5` (profile-driven; `0` disables repair).
+- A2 mutation weights `relocate/room/day/swap/lab_swap = 0.40/0.15/0.15/0.20/0.10`.
+- A3 `crossover_mix = 0.5` (section-block vs uniform).
+
+**Other Spec 3 decisions:**
+
+- A4 warm start is keyword-only on `solve_from`; warm solutions are used first,
+  then padded/truncated.
+- A5 `max_evaluations` is the deterministic equal-budget mode; wall-clock runs
+  are flagged `deterministic=False`.
+- Default `population` is **50** (lowered from PRD's 100 after profiling:
+  population 50 reached 42 generations and soft cost 10.97 in 60 s on base,
+  while 100 reached 17 generations and cost 12.27; both reached HV 0 at
+  generation 1). The raw report is in `docs/decisions.md` §7.
+- `repair_fraction` stays **0.5**. The sweep `{0, 0.25, 0.5}` on 3 seeds showed
+  repair is required for feasibility (0/3 feasible with repair off) and 0.5
+  gave the best mean soft cost (11.075 vs 11.387 for 0.25). A 10-seed, 60 s
+  check at population 50 reached HV 0 in **10/10** seeds (mean best cost 11.07,
+  mean 43.3 generations, first feasible between generations 1 and 4).
+- `build_context` builds vectorised `dom_static`; `vector_clash_counts` is
+  cross-checked against `clash_count_for`.
+- `conflict_events` was rewritten to use occupancy tables (~41 ms → ~0.75 ms);
+  the pairwise scan is retained as `_conflict_events_reference`.
+- `apply_move_inplace` updates every cache field incrementally (~1.43 ms →
+  ~0.74–0.90 ms); the full-rebuild path is retained as
+  `_apply_move_inplace_reference` and both are compared field-by-field.
+- Repair never increases HV: the current placement is always a candidate and
+  the separable soft bound (~42) is far below `W_H = 1000`; custom H10 rules use
+  an explicit `delta_total` check.
+- A run stopped by `time_budget_s` is flagged non-deterministic; history's
+  `elapsed_s` column is timing metadata and is excluded from the determinism
+  comparison (all search-state columns and evaluation counts are identical).
+
+**Static guards.** `tests/test_no_global_random.py` now covers
+`timetabler/solvers/` and allows `np.random.SeedSequence`;
+`tests/test_no_forbidden_imports.py` includes a test that solvers only import
+`timetabler.model`/`timetabler.constraints` through their public `__init__`
+exports.
+
+**Handoff.** Spec 4 imports the shared types unchanged and passes its own stream
+names through `make_streams(seed, names)`. Spec 5 reuses `LightOccupancy`,
+`conflict_event_indices`, `vector_clash_counts`, `repair` and `solve_from`.
+Spec 7 writes `result.history` and `result.extra["operator_stats"/"timing"]`
+straight into its run records.

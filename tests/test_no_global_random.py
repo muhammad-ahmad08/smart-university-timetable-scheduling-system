@@ -1,4 +1,4 @@
-"""Static guard against hidden, unseeded global randomness in Spec 2."""
+"""Static guard against hidden, unseeded global randomness in Specs 2-3."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RANDOM_MODULES = (ROOT / "timetabler/model", ROOT / "timetabler/constraints")
-ALLOWED_RANDOM_CALLS = {"Random", "default_rng", "Generator"}
+RANDOM_MODULES = (ROOT / "timetabler/model", ROOT / "timetabler/constraints", ROOT / "timetabler/solvers")
+ALLOWED_RANDOM_CALLS = {"Random", "default_rng", "Generator", "SeedSequence"}
 
 
 def _dotted_name(node: ast.expr) -> str:

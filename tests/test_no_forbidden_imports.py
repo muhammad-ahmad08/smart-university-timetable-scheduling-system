@@ -47,3 +47,17 @@ def test_no_forbidden_solver_imports() -> None:
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         violations.extend(_violations(path))
     assert not violations, "forbidden solver imports found:\n" + "\n".join(violations)
+
+
+def test_solvers_use_only_public_model_and_constraint_apis() -> None:
+    """Solvers must import through ``timetabler.model`` / ``timetabler.constraints``."""
+
+    violations: list[str] = []
+    for path in sorted((PACKAGE_ROOT / "solvers").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if node.module.startswith("timetabler.model.") or node.module.startswith("timetabler.constraints."):
+                violations.append(f"{path}:{node.lineno} deep-imports {node.module}")
+    assert not violations, "solver deep imports found:\n" + "\n".join(violations)

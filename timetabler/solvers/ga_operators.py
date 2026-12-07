@@ -187,6 +187,8 @@ def crossover(
 
 
 def mutation_probabilities(params: dict[str, Any]) -> np.ndarray:
+    """Normalise ``mutation_mix`` weights into a probability vector."""
+
     weights = np.asarray([params["mutation_mix"][kind] for kind in MUTATION_KINDS], dtype=np.float64)
     total = float(weights.sum())
     if total <= 0.0:

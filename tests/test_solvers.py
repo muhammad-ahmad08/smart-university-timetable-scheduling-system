@@ -214,10 +214,10 @@ def test_constructive_beats_random_and_is_fast(base_problem) -> None:
     started = perf_counter()
     constructive_hv = [
         evaluate(base_problem, constructive_solution(base_problem, seed, 3, 0.1, context)).hard_violations
-        for seed in range(10)
+        for seed in range(20)
     ]
-    per_solution_s = (perf_counter() - started) / 10
-    random_hv = [evaluate(base_problem, random_solution(base_problem, seed)).hard_violations for seed in range(10)]
+    per_solution_s = (perf_counter() - started) / 20
+    random_hv = [evaluate(base_problem, random_solution(base_problem, seed)).hard_violations for seed in range(20)]
     assert mean(constructive_hv) < mean(random_hv)
     assert per_solution_s < 1.0, f"constructive build took {per_solution_s:.3f}s"
     if per_solution_s > 0.25:
@@ -472,6 +472,8 @@ def test_diversity_matches_bruteforce_hamming(tiny_problem) -> None:
 
 def test_resolve_params_defaults_and_validation() -> None:
     assert resolve_params(None) == DEFAULT_PARAMS
+    assert DEFAULT_PARAMS["population"] == 50
+    assert DEFAULT_PARAMS["repair_fraction"] == 0.5
     assert json.dumps(resolve_params(None))
     with pytest.raises(ValueError, match="p_mutaton"):
         resolve_params({"p_mutaton": 0.1})
@@ -570,6 +572,17 @@ def test_ga_stop_reasons(tiny_problem) -> None:
 def test_ga_result_schema_and_history_invariants(tiny_problem) -> None:
     params = {"population": 10, "generations": 6, "stagnation_generations": None}
     result = solve(tiny_problem, params, seed=0)
+    for field in (
+        "algorithm", "best_solution", "best_cost", "verification", "feasible",
+        "history", "runtime_s", "seed", "params", "evaluations",
+        "full_evaluations", "delta_evaluations", "stop_reason",
+        "time_to_first_feasible_s", "evals_to_first_feasible", "deterministic",
+        "extra",
+    ):
+        assert hasattr(result, field), field
+    assert result.algorithm == "ga"
+    assert isinstance(result.history, list)
+    assert isinstance(result.params, dict)
     assert result.evaluations == result.full_evaluations + result.delta_evaluations
     assert result.best_cost.total == pytest.approx(evaluate(tiny_problem, result.best_solution).total)
     assert result.feasible == result.verification.is_feasible
@@ -646,3 +659,78 @@ def test_ga_reaches_feasibility_on_tiny_dataset(tiny_problem) -> None:
     assert result.best_cost.hard_violations == 0
     assert result.feasible
     assert verify(tiny_problem, result.best_solution).is_feasible
+
+
+def test_mutation_lab_swap_falls_back_without_labs(tiny_dataset) -> None:
+    theory_ids = {course.course_id for course in tiny_dataset.courses.values() if course.type != "lab"}
+    dataset = tiny_dataset.model_copy(
+        update={
+            "courses": {
+                course_id: course
+                for course_id, course in tiny_dataset.courses.items()
+                if course_id in theory_ids
+            },
+            "offerings": [offering for offering in tiny_dataset.offerings if offering.course_id in theory_ids],
+        }
+    )
+    problem = build_problem(dataset)
+    solution = random_solution(problem, 0)
+    evaluate(problem, solution)
+    context = build_context(problem)
+    occupancy = LightOccupancy.from_solution(problem, solution)
+    stats = _operator_stats()
+    mix = {"relocate": 0.0, "room": 0.0, "day": 0.0, "swap": 0.0, "lab_swap": 1.0}
+    mutate(
+        problem,
+        context,
+        solution,
+        occupancy,
+        _operator_params(p_m=1.0, mutation_mix=mix),
+        np.random.default_rng(0),
+        EvalCounter(),
+        stats,
+    )
+    assert stats["mutations_applied"].get("lab_swap", 0) == 0
+    assert sum(stats["mutations_applied"].values()) + stats["mutation_failed"] == len(problem.events)
+    assert all(placement in problem.domain_sets[index] for index, placement in enumerate(solution.placements))
+
+
+def test_repair_fraction_zero_records_zero_attempts(tiny_problem) -> None:
+    result = solve(
+        tiny_problem,
+        {
+            "population": 8,
+            "generations": 3,
+            "repair_fraction": 0.0,
+            "stagnation_generations": None,
+        },
+        seed=0,
+    )
+    assert result.extra["operator_stats"]["repairs_attempted"] == 0
+    assert result.extra["operator_stats"]["repairs_succeeded"] == 0
+    assert result.extra["operator_stats"]["repair_moves"] == 0
+
+
+@pytest.mark.slow
+def test_base_run_is_verified_and_reports(base_problem) -> None:
+    result = solve(
+        base_problem,
+        {
+            "population": 50,
+            "generations": 100_000,
+            "max_evaluations": 16_000,
+            "stagnation_generations": None,
+        },
+        seed=0,
+    )
+    assert result.best_cost.hard_violations == result.verification.hard_violations
+    assert result.feasible == result.verification.is_feasible
+    assert result.evaluations == 16_000
+    print(
+        "base run:",
+        "generations=", int(result.history[-1]["generation"]),
+        "hv=", result.best_cost.hard_violations,
+        "cost=", round(result.best_cost.total, 3),
+        "stop=", result.stop_reason,
+    )
+    print("operator stats:", result.extra["operator_stats"])

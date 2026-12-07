@@ -134,9 +134,13 @@ class EvalCounter:
         self.delta = 0
 
     def add_full(self, n: int = 1) -> None:
+        """Record ``n`` full evaluations (cache build / evaluate)."""
+
         self.full += n
 
     def add_delta(self, n: int = 1) -> None:
+        """Record ``n`` incremental evaluations (delta / applied move)."""
+
         self.delta += n
 
     @property
@@ -352,15 +356,21 @@ class LightOccupancy:
 
     @classmethod
     def from_cache(cls, cache) -> LightOccupancy:
+        """Copy the occupancy arrays out of an evaluated solution's cache."""
+
         return cls(cache.teacher_occ.copy(), cache.section_occ.copy(), cache.room_occ.copy())
 
     @classmethod
     def from_solution(cls, problem: Problem, solution: Solution) -> LightOccupancy:
+        """Copy occupancy from the solution cache, rebuilding only if stale."""
+
         if cache_matches(problem, solution, solution._cache):
             return cls.from_cache(solution._cache)
         return cls.from_cache(build_cache(problem, solution))
 
     def add(self, problem: Problem, event_idx: int, placement: tuple[int, int], amount: int = 1) -> None:
+        """Add (or subtract) one event's cells from all three tables."""
+
         adjust_event_occupancy(problem, (self.teacher, self.section, self.room), event_idx, placement, amount)
 
     def apply_move(
@@ -370,6 +380,8 @@ class LightOccupancy:
         old_placement: tuple[int, int],
         new_placement: tuple[int, int],
     ) -> None:
+        """Move one event's cells from ``old_placement`` to ``new_placement``."""
+
         self.add(problem, event_idx, old_placement, -1)
         self.add(problem, event_idx, new_placement, 1)
 
