@@ -90,7 +90,10 @@ class MoveSelector:
             return None
         biased = False
         biased_pool: list[int] = []
-        if conflict_set and float(rng.random()) < self.conflict_bias_q:
+        # Draw once per proposal so the stream consumption is independent of
+        # whether a conflict set exists (spec §6 step 1).
+        bias_draw = float(rng.random())
+        if conflict_set and bias_draw < self.conflict_bias_q:
             biased_pool = [
                 index
                 for index in conflict_set
