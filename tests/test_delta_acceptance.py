@@ -9,8 +9,9 @@ from time import perf_counter
 import numpy as np
 import pytest
 
-from timetabler.constraints import delta, delta_total, evaluate, sample_legal_move
+from timetabler.constraints import current_cost, delta, delta_total, evaluate, sample_legal_move
 from timetabler.model import apply_move, apply_move_inplace, build_cache, random_solution, undo_move
+from timetabler.model.solution import _apply_move_inplace_reference
 
 
 MOVE_KINDS = ("relocate", "swap", "room", "day", "lab_swap")
@@ -25,6 +26,34 @@ def _assert_breakdowns_match(actual, expected):
     assert actual.total == pytest.approx(expected.total, abs=1e-9, rel=1e-9)
     assert actual.per_teacher == pytest.approx(expected.per_teacher, abs=1e-9, rel=1e-9)
     assert actual.per_section == pytest.approx(expected.per_section, abs=1e-9, rel=1e-9)
+
+
+def _assert_cache_equals_fresh(problem, solution):
+    """Every cache field must equal a from-scratch rebuild and evaluation."""
+
+    cached = solution._cache
+    assert cached is not None
+    fresh = build_cache(problem, solution)
+    assert np.array_equal(cached.teacher_occ, fresh.teacher_occ)
+    assert np.array_equal(cached.section_occ, fresh.section_occ)
+    assert np.array_equal(cached.room_occ, fresh.room_occ)
+    assert cached.signature == fresh.signature == tuple(solution.placements)
+    assert cached.problem_key == fresh.problem_key
+    cached_breakdown = deepcopy(cached.breakdown)
+    expected = evaluate(problem, solution)
+    _assert_breakdowns_match(cached_breakdown, expected)
+
+
+def _assert_cache_equals_reference(actual, expected):
+    """Compare two complete caches field by field."""
+
+    assert actual is not None and expected is not None
+    assert np.array_equal(actual.teacher_occ, expected.teacher_occ)
+    assert np.array_equal(actual.section_occ, expected.section_occ)
+    assert np.array_equal(actual.room_occ, expected.room_occ)
+    assert actual.signature == expected.signature
+    assert actual.problem_key == expected.problem_key
+    _assert_breakdowns_match(actual.breakdown, expected.breakdown)
 
 
 def test_10_delta_matches_full_for_all_move_kinds(base_problem, near_feasible_solution):
@@ -88,15 +117,36 @@ def test_11_five_thousand_chained_inplace_moves_and_undos(base_problem, near_fea
             if move is not None:
                 undo_stack.append(apply_move_inplace(base_problem, solution, move))
         if step % 500 == 0:
-            assert solution._cache is not None
-            fresh = build_cache(base_problem, solution)
-            assert np.array_equal(solution._cache.teacher_occ, fresh.teacher_occ)
-            assert np.array_equal(solution._cache.section_occ, fresh.section_occ)
-            assert np.array_equal(solution._cache.room_occ, fresh.room_occ)
-            cached_breakdown = deepcopy(solution._cache.breakdown)
-            full = evaluate(base_problem, solution)
-            assert cached_breakdown.total == pytest.approx(full.total, abs=1e-9, rel=1e-9)
-            assert cached_breakdown.hard_violations == full.hard_violations
+            _assert_cache_equals_fresh(base_problem, solution)
+
+
+def test_apply_move_inplace_fast_path_matches_full_rebuild(base_problem, near_feasible_solution):
+    """Incremental cache updates must equal the old full-rebuild implementation."""
+
+    rng = np.random.default_rng(4242)
+    states = (random_solution(base_problem, 4242), near_feasible_solution.clone())
+    for state in states:
+        evaluate(base_problem, state)
+        for kind in MOVE_KINDS:
+            checked = 0
+            attempts = 0
+            while checked < 100 and attempts < 50_000:
+                attempts += 1
+                move = sample_legal_move(base_problem, state, rng, kind, attempts=40)
+                if move is None:
+                    continue
+                fast = state.clone()
+                slow = state.clone()
+                apply_move_inplace(base_problem, fast, move)
+                _apply_move_inplace_reference(base_problem, slow, move)
+                _assert_cache_equals_reference(fast._cache, slow._cache)
+                _assert_cache_equals_fresh(base_problem, fast)
+                full = evaluate(base_problem, fast)
+                assert current_cost(base_problem, fast) == pytest.approx(
+                    (full.total, full.hard_violations), abs=1e-9
+                )
+                checked += 1
+            assert checked == 100, f"only checked {checked} {kind} moves"
 
 
 def test_15_delta_total_is_at_least_five_times_faster(base_problem):

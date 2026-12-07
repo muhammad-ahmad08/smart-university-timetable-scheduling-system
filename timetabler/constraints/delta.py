@@ -10,6 +10,7 @@ from timetabler.model.solution import (
     Move,
     Solution,
     _resulting_placements,
+    adjust_event_occupancy,
     apply_move,
     build_cache,
     cache_matches,
@@ -113,8 +114,8 @@ def _incremental_breakdown(problem, solution, move):
                 touched_teacher_cells.add((problem.teacher_index[event.teacher_id], slot))
                 touched_room_cells.add((room_idx, slot))
                 touched_section_cells.update((problem.section_index[sid], slot) for sid in event.section_ids)
-        _adjust_event_occupancy(problem, occupancy, idx, solution.placements[idx], -1)
-        _adjust_event_occupancy(problem, occupancy, idx, placements_after[idx], 1)
+        adjust_event_occupancy(problem, occupancy, idx, solution.placements[idx], -1)
+        adjust_event_occupancy(problem, occupancy, idx, placements_after[idx], 1)
 
     hard_by_type = dict(current.hard_by_type)
     teacher_incident_deltas: dict[str, int] = {}
@@ -244,19 +245,6 @@ def _baseline_cost(problem, solution) -> CostBreakdown:
         return evaluate(problem, solution)
     finally:
         solution._cache = previous
-
-
-def _adjust_event_occupancy(problem, tables, event_idx, placement, amount):
-    teacher_occ, section_occ, room_occ = tables
-    event = problem.events[event_idx]
-    start, room_idx = placement
-    if not 0 <= room_idx < len(problem.room_ids):
-        return
-    for slot in range(max(0, start), min(problem.config.total_slots, start + event.duration)):
-        teacher_occ[problem.teacher_index[event.teacher_id], slot] += amount
-        room_occ[room_idx, slot] += amount
-        for section_id in event.section_ids:
-            section_occ[problem.section_index[section_id], slot] += amount
 
 
 def _row_day_periods(problem, row, day):

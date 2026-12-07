@@ -104,6 +104,25 @@ class IllegalMoveError(ValueError):
     """Raised when a move is malformed or leaves an event's legal domain."""
 
 
+def adjust_event_occupancy(problem: Problem, tables, event_idx: int, placement: Placement, amount: int) -> None:
+    """Add or remove one event's cells from teacher/section/room count tables.
+
+    Shared by the incremental delta evaluator and ``apply_move_inplace`` so the
+    two can never disagree about which cells an event occupies.
+    """
+
+    teacher_occ, section_occ, room_occ = tables
+    event = problem.events[event_idx]
+    start, room_idx = placement
+    if not 0 <= room_idx < len(problem.room_ids):
+        return
+    for slot in range(max(0, start), min(problem.config.total_slots, start + event.duration)):
+        teacher_occ[problem.event_teacher[event_idx], slot] += amount
+        room_occ[room_idx, slot] += amount
+        for section in problem.event_sections[event_idx]:
+            section_occ[section, slot] += amount
+
+
 def build_cache(problem: Problem, solution: Solution) -> EvalCache:
     """Rebuild occupancy counts from placements, independent of move history."""
 
@@ -200,13 +219,50 @@ def apply_move(problem: Problem, solution: Solution, move: Move) -> Solution:
 
 
 def apply_move_inplace(problem: Problem, solution: Solution, move: Move) -> UndoToken:
-    """Apply a legal move in place and return an exact undo token."""
+    """Apply a legal move in place and return an exact undo token.
+
+    Every cache field is updated incrementally: the three occupancy tables by
+    removing the old cells and adding the new ones, the signature from the new
+    placements, and the cached breakdown (including its per-teacher and
+    per-section tables) from the incremental delta evaluator.  A full rebuild
+    for every mutation would dominate a GA generation, while this path keeps
+    the cache bit-for-bit equal to ``build_cache`` + ``evaluate`` (tested).
+    """
+
+    if not is_legal_move(problem, solution, move):
+        raise IllegalMoveError(f"illegal move: {move}")
+    if not cache_matches(problem, solution, solution._cache):
+        solution._cache = build_cache(problem, solution)
+    token = UndoToken(tuple(solution.placements), solution._cache.clone())
+    # Keep a valid cost snapshot alongside the occupancy cache so the next
+    # mutation/repair step can obtain its baseline in O(1).
+    from timetabler.constraints.delta import delta
+
+    updated_breakdown = delta(problem, solution, move)
+    placements_after = _resulting_placements(problem, solution, move)
+    cache = solution._cache
+    assert cache is not None
+    changed = [problem.event_index[move.event_id]]
+    if move.other_event_id is not None and move.other_event_id in problem.event_index:
+        other = problem.event_index[move.other_event_id]
+        if other != changed[0]:
+            changed.append(other)
+    tables = (cache.teacher_occ, cache.section_occ, cache.room_occ)
+    for index in changed:
+        adjust_event_occupancy(problem, tables, index, solution.placements[index], -1)
+        adjust_event_occupancy(problem, tables, index, placements_after[index], 1)
+    solution.placements = placements_after
+    cache.signature = tuple(placements_after)
+    cache.breakdown = updated_breakdown
+    return token
+
+
+def _apply_move_inplace_reference(problem: Problem, solution: Solution, move: Move) -> UndoToken:
+    """Previous full-rebuild implementation, retained as a test oracle."""
 
     if not is_legal_move(problem, solution, move):
         raise IllegalMoveError(f"illegal move: {move}")
     token = UndoToken(tuple(solution.placements), solution._cache.clone() if solution._cache else None)
-    # Keep a valid cost snapshot alongside the rebuilt occupancy cache so the
-    # next SA proposal can obtain its baseline in O(1).
     from timetabler.constraints.delta import delta
 
     updated_breakdown = delta(problem, solution, move)
