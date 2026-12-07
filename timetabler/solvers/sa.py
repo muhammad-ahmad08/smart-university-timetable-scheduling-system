@@ -54,7 +54,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "reheat_until": 0.8,
     "stagnation_steps": 80,
     "stagnation_min_progress": 0.5,
-    "max_evaluations": 60000,
+    "max_evaluations": 75000,
     "max_iterations": None,
     "time_budget_s": None,
     "constructive_rcl": 3,
