@@ -16,6 +16,7 @@ import numpy as np
 from timetabler.constraints import clash_count_for, current_cost, delta_total, sample_legal_move
 from timetabler.model import Move, Problem, Solution, apply_move_inplace
 from timetabler.solvers.common import (
+    Budget,
     EvalCounter,
     LightOccupancy,
     SolverContext,
@@ -203,6 +204,7 @@ def mutate(
     counter: EvalCounter,
     operator_stats: dict[str, Any],
     p_m: float | None = None,
+    budget: Budget | None = None,
 ) -> None:
     """Mutate each selected gene through Spec 2's legal-move sampler.
 
@@ -235,6 +237,8 @@ def mutate(
         operator_stats["mutations_applied"][applied_kind] = (
             operator_stats["mutations_applied"].get(applied_kind, 0) + 1
         )
+        if budget is not None and budget.exhausted() is not None:
+            return
 
 
 def _changed_placements(
@@ -275,6 +279,7 @@ def repair(
     max_steps: int,
     rng: np.random.Generator,
     counter: EvalCounter,
+    budget: Budget | None = None,
 ) -> RepairStats:
     """Bounded min-conflicts repair that never increases hard violations.
 
@@ -290,6 +295,8 @@ def repair(
     steps = 0
     moves = 0
     while steps < max_steps:
+        if budget is not None and budget.exhausted() is not None:
+            break
         _, hv = current_cost(problem, solution)
         if hv == 0:
             break
@@ -331,6 +338,8 @@ def repair(
         counter.add_delta()
         occupancy.apply_move(problem, event_idx, current, new_placement)
         moves += 1
+        if budget is not None and budget.exhausted() is not None:
+            break
     _, hv_after = current_cost(problem, solution)
     return RepairStats(steps=steps, moves=moves, hv_before=hv_before, hv_after=hv_after)
 

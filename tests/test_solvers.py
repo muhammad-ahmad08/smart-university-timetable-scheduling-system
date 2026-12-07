@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from itertools import combinations
 from math import ceil
 from statistics import mean
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 
 from timetabler.data import Offering
-from timetabler.model import Solution, build_cache, build_problem, random_solution
+from timetabler.model import Solution, build_cache, build_problem, random_solution, verify
 
 from timetabler.constraints import (
     SEPARABLE_TERMS,
@@ -22,8 +23,9 @@ from timetabler.constraints import (
     separable_soft_raw,
 )
 from timetabler.constraints.moves import _conflict_events_reference
-from timetabler.model import Solution, build_cache, build_problem, random_solution
+from timetabler.model import Solution, build_cache, build_problem, random_solution, verify
 from timetabler.solvers import (
+    DEFAULT_PARAMS,
     Budget,
     EvalCounter,
     LightOccupancy,
@@ -40,9 +42,12 @@ from timetabler.solvers import (
     make_streams,
     mutate,
     pick_parents,
+    resolve_params,
     repair,
     roulette_select,
     section_block_children,
+    solve,
+    solve_from,
     tournament_select,
     vector_clash_counts,
 )
@@ -463,3 +468,181 @@ def test_diversity_matches_bruteforce_hamming(tiny_problem) -> None:
     assert diversity(tiny_problem, population) == pytest.approx(brute, abs=1e-12)
     assert diversity(tiny_problem, [population[0]] * 3) == 0.0
     assert 0.0 < diversity(tiny_problem, population) <= 1.0
+
+
+def test_resolve_params_defaults_and_validation() -> None:
+    assert resolve_params(None) == DEFAULT_PARAMS
+    assert json.dumps(resolve_params(None))
+    with pytest.raises(ValueError, match="p_mutaton"):
+        resolve_params({"p_mutaton": 0.1})
+    with pytest.raises(ValueError):
+        resolve_params({"p_m": 1.5})
+    with pytest.raises(ValueError):
+        resolve_params({"population": 3})
+    with pytest.raises(ValueError):
+        resolve_params({"mutation_mix": {"relocate": 0.0}})
+    with pytest.raises(ValueError):
+        resolve_params({"selection": "rank"})
+    with pytest.raises(ValueError):
+        resolve_params({"mutation_mix": {"teleport": 1.0}})
+    assert resolve_params({"elite_frac": 0.0})["elite_frac"] == 0.0
+
+
+def test_ga_is_deterministic_for_the_same_seed(tiny_problem) -> None:
+    params = {"population": 20, "generations": 15, "stagnation_generations": None}
+    first = solve(tiny_problem, params, seed=0)
+    second = solve(tiny_problem, params, seed=0)
+    assert first.best_solution.placements == second.best_solution.placements
+    assert first.evaluations == second.evaluations
+    strip = lambda rows: [{key: value for key, value in row.items() if key != "elapsed_s"} for row in rows]
+    assert strip(first.history) == strip(second.history)
+    other = solve(tiny_problem, params, seed=1)
+    assert other.history[0]["mean_cost"] != first.history[0]["mean_cost"]
+
+
+def test_ga_time_budget_is_flagged_non_deterministic(tiny_problem) -> None:
+    result = solve(
+        tiny_problem,
+        {"population": 8, "generations": 10_000, "time_budget_s": 0.01},
+        seed=0,
+    )
+    assert result.stop_reason == "time_budget"
+    assert result.deterministic is False
+
+
+def test_ga_stop_reasons(tiny_problem) -> None:
+    max_generations = solve(
+        tiny_problem,
+        {"population": 8, "generations": 2, "stagnation_generations": None},
+        seed=0,
+    )
+    assert max_generations.stop_reason == "max_generations"
+    assert len(max_generations.history) == 3
+
+    exact = solve(
+        tiny_problem,
+        {"population": 4, "generations": 100, "max_evaluations": 10, "stagnation_generations": None},
+        seed=0,
+    )
+    assert exact.stop_reason == "max_evaluations"
+    assert exact.evaluations == 10
+
+    stagnant = solve(
+        tiny_problem,
+        {
+            "population": 4,
+            "generations": 50,
+            "p_c": 0.0,
+            "p_m": 0.0,
+            "elite_frac": 0.0,
+            "repair_fraction": 0.0,
+            "stagnation_generations": 2,
+        },
+        seed=0,
+    )
+    assert stagnant.stop_reason == "stagnation"
+
+    stopped = solve(
+        tiny_problem,
+        {"population": 4, "generations": 5},
+        seed=0,
+        callback=lambda event: False,
+    )
+    assert stopped.stop_reason == "callback_stop"
+
+    continued = solve(
+        tiny_problem,
+        {"population": 4, "generations": 1, "stagnation_generations": None},
+        seed=0,
+        callback=lambda event: None,
+    )
+    assert continued.stop_reason == "max_generations"
+
+    with pytest.raises(RuntimeError, match="boom"):
+        solve(
+            tiny_problem,
+            {"population": 4, "generations": 1},
+            seed=0,
+            callback=lambda event: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+
+
+def test_ga_result_schema_and_history_invariants(tiny_problem) -> None:
+    params = {"population": 10, "generations": 6, "stagnation_generations": None}
+    result = solve(tiny_problem, params, seed=0)
+    assert result.evaluations == result.full_evaluations + result.delta_evaluations
+    assert result.best_cost.total == pytest.approx(evaluate(tiny_problem, result.best_solution).total)
+    assert result.feasible == result.verification.is_feasible
+    assert result.params == resolve_params(params)
+    assert result.best_solution.placements == [
+        placement for placement in result.best_solution.placements
+    ]
+    best_costs = [row["best_cost"] for row in result.history]
+    assert all(later <= earlier + 1e-9 for earlier, later in zip(best_costs, best_costs[1:]))
+    assert len(result.history) <= 2000
+    assert result.history[0]["generation"] == 0.0
+    assert result.history[-1]["generation"] == 6.0
+    payload = result.to_dict()
+    serialised = json.dumps(payload)
+    assert "placements" not in serialised
+    assert payload["evaluations"] == result.evaluations
+    assert verify(tiny_problem, result.best_solution).is_feasible == result.feasible
+
+
+def test_ga_warm_start_pads_and_truncates(tiny_problem) -> None:
+    warm = constructive_solution(tiny_problem, seed=1)
+    padded = solve_from(
+        tiny_problem,
+        {"population": 6, "generations": 1, "stagnation_generations": None},
+        seed=0,
+        initial_population=[warm],
+    )
+    assert padded.extra["warm_start_count"] == 1
+    assert len(padded.best_solution.placements) == len(tiny_problem.events)
+    truncated = solve_from(
+        tiny_problem,
+        {"population": 4, "generations": 1, "stagnation_generations": None},
+        seed=0,
+        initial_population=[random_solution(tiny_problem, seed) for seed in range(5)],
+    )
+    assert truncated.extra["warm_start_count"] == 4
+
+
+def test_ga_ablations_run(tiny_problem) -> None:
+    no_elites = solve(
+        tiny_problem,
+        {"population": 8, "generations": 3, "elite_frac": 0.0, "stagnation_generations": None},
+        seed=0,
+    )
+    assert no_elites.best_cost.hard_violations >= 0
+    roulette = solve(
+        tiny_problem,
+        {"population": 8, "generations": 3, "selection": "roulette", "stagnation_generations": None},
+        seed=0,
+    )
+    assert roulette.stop_reason == "max_generations"
+    identical = [random_solution(tiny_problem, 0) for _ in range(4)]
+    adaptive = solve_from(
+        tiny_problem,
+        {
+            "population": 4,
+            "generations": 1,
+            "adaptive_mutation": True,
+            "p_m": 0.02,
+            "stagnation_generations": None,
+        },
+        seed=0,
+        initial_population=identical,
+    )
+    assert adaptive.extra["p_m_effective_last"] == pytest.approx(0.06)
+
+
+def test_ga_reaches_feasibility_on_tiny_dataset(tiny_problem) -> None:
+    result = solve(
+        tiny_problem,
+        {"population": 20, "generations": 30, "stagnation_generations": None},
+        seed=0,
+    )
+    assert result.best_cost.hard_violations == 0
+    assert result.feasible
+    assert verify(tiny_problem, result.best_solution).is_feasible
