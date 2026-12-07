@@ -195,7 +195,7 @@ def _throughput_report(path: str, time_budget: float, seed: int) -> dict[str, An
 def _summary(rows: list[dict[str, Any]]) -> None:
     feasible = [row for row in rows if row["feasible"]]
     evaluations = sorted(row["evaluations"] for row in rows)
-    print("--- 10-seed feasibility (time budget, parallel workers) ---")
+    print("--- feasibility (parallel workers) ---")
     print(f"  feasible seeds         : {len(feasible)}/{len(rows)}")
     print(f"  best HV values         : {[row['hv'] for row in rows]}")
     print(f"  soft costs             : {[_fmt(row['soft'], 3) for row in rows]}")
@@ -207,15 +207,19 @@ def _summary(rows: list[dict[str, Any]]) -> None:
     print(f"  mean eval_time_ms      : {_fmt(statistics.mean(row['eval_time_ms'] for row in rows), 3)}")
     print(f"  mean evaluations       : {_fmt(statistics.mean(evaluations), 1)}")
     print(f"  median evaluations     : {_fmt(statistics.median(evaluations), 1)}")
-    print(f"  mean/min/max soft      : {_fmt(statistics.mean(row['soft'] for row in rows), 3)} / "
-          f"{_fmt(min(row['soft'] for row in rows), 3)} / {_fmt(max(row['soft'] for row in rows), 3)}")
+    print(
+        "  soft mean/min/max      : "
+        f"{_fmt(statistics.mean(row['soft'] for row in rows), 3)} / "
+        f"{_fmt(min(row['soft'] for row in rows), 3)} / {_fmt(max(row['soft'] for row in rows), 3)} "
+        f"(GA 60 s: {_fmt(GA_REFERENCE_SOFT_COST, 3)})"
+    )
     print(f"  mean T0                : {_fmt(statistics.mean(row['t0'] for row in rows), 4)}")
     print(f"  mean reheats           : {_fmt(statistics.mean(row['reheats'] for row in rows), 2)}")
 
 
 def _recommended_budget(evaluations: list[float]) -> tuple[float, int]:
     median = statistics.median(evaluations)
-    return median, max(5000, int(median // 5000) * 5000)
+    return median, int(median // 5000) * 5000
 
 
 def main() -> None:
@@ -242,9 +246,51 @@ def main() -> None:
         action="store_true",
         help="only measure throughput/B7; do not launch feasibility worker processes",
     )
+    parser.add_argument(
+        "--feasibility-only",
+        action="store_true",
+        help="run only the parallel seed check using DEFAULT_PARAMS[max_evaluations]",
+    )
     args = parser.parse_args()
 
     payload: dict[str, Any] = {"time_budget": args.time_budget, "seeds": args.seeds}
+    if args.feasibility_only:
+        print(
+            f"--- final-default feasibility ({args.seeds} seeds, "
+            f"max_evaluations={DEFAULT_PARAMS['max_evaluations']}) ---"
+        )
+        payloads = [(args.dataset, seed, None, None) for seed in range(args.seeds)]
+        with ProcessPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+            rows = list(pool.map(_run_payload, payloads))
+        _summary(rows)
+        payload["feasibility"] = [{k: v for k, v in row.items() if k != "history"} for row in rows]
+        feasible_count = sum(1 for row in rows if row["feasible"])
+        feasible_rows = [row for row in rows if row["feasible"]]
+        mean_soft = statistics.mean(row["soft"] for row in feasible_rows) if feasible_rows else float("inf")
+        if feasible_count < 9 or mean_soft > GA_REFERENCE_SOFT_COST:
+            reduced_hard_weight = 100.0
+            print(f"--- reduced hard_weight smoke-free experiment ({reduced_hard_weight:g}), 3 seeds ---")
+            reduced_payloads = [
+                (args.dataset, seed, args.time_budget, reduced_hard_weight) for seed in range(3)
+            ]
+            with ProcessPoolExecutor(max_workers=max(1, min(3, args.jobs))) as pool:
+                reduced_rows = list(pool.map(_run_payload, reduced_payloads))
+            for row in reduced_rows:
+                print(
+                    f"  seed {row['seed']}: feasible={row['feasible']} hv={row['hv']} "
+                    f"soft={_fmt(row['soft'], 3)} evals={row['evaluations']}"
+                )
+            payload["reduced_hard_weight"] = {
+                "hard_weight": reduced_hard_weight,
+                "rows": [{k: v for k, v in row.items() if k != "history"} for row in reduced_rows],
+            }
+        else:
+            print("  feasibility/quality targets met; no reduced-hard-weight experiment needed.")
+        if args.json is not None:
+            args.json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            print(f"raw JSON written to {args.json}")
+        return
+
     print("=== SA calibration on all datasets ===")
     calibrations = []
     for path in DATASETS:
