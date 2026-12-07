@@ -11,6 +11,8 @@ import pytest
 from timetabler.data import load_dataset
 from timetabler.model import EmptyDomainError, Move, Solution, Violation, apply_move, build_problem, explain_domain, random_solution, verify
 from timetabler.constraints import PROFILES, delta, delta_total, evaluate, reweight
+from timetabler.constraints import conflict_events
+from timetabler.constraints.moves import _conflict_events_reference
 
 
 def _valid_solution(problem) -> Solution:
@@ -115,6 +117,17 @@ def test_each_move_kind_matches_full_recompute(tiny_problem, move) -> None:
     assert quick.legal
     assert quick.new_hv == expected.hard_violations
     assert quick.new_total == pytest.approx(expected.total, abs=1e-9)
+
+
+def test_conflict_events_fast_matches_pairwise_reference(base_problem, near_feasible_solution) -> None:
+    """The occupancy-based conflict scan must equal the O(n^2) reference."""
+
+    for seed in range(20):
+        solution = random_solution(base_problem, seed)
+        assert conflict_events(base_problem, solution) == _conflict_events_reference(base_problem, solution)
+    assert conflict_events(base_problem, near_feasible_solution) == _conflict_events_reference(
+        base_problem, near_feasible_solution
+    )
 
 
 def test_soft_terms_are_nonnegative_and_bounded(tiny_problem) -> None:

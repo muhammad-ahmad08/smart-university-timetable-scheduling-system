@@ -5,11 +5,48 @@ from __future__ import annotations
 from itertools import combinations
 from typing import Any
 
-from timetabler.model.solution import Move, MoveKind, Solution, build_cache, is_legal_move
+from timetabler.model.solution import Move, MoveKind, Solution, build_cache, cache_matches, is_legal_move
 
 
 def conflict_events(problem, solution: Solution) -> list[int]:
-    """Return sorted event indices involved in counted hard-constraint clashes."""
+    """Return sorted event indices involved in counted hard-constraint clashes.
+
+    Derived from the occupancy cache in O(events x duration): an event is in
+    conflict when its teacher, room or any attached section cell has more than
+    one occupant.  The former pairwise scan is kept as
+    ``_conflict_events_reference`` and cross-checked in tests; the fast version
+    is what repair uses on every step, where a quadratic scan per step would be
+    prohibitive.
+    """
+
+    cache = solution._cache if cache_matches(problem, solution, solution._cache) else build_cache(problem, solution)
+    conflicts: set[int] = set()
+    total_slots = problem.config.total_slots
+    room_count = len(problem.room_ids)
+    for idx, event in enumerate(problem.events):
+        start, room_idx = solution.placements[idx]
+        teacher_row = cache.teacher_occ[problem.event_teacher[idx]]
+        room_row = cache.room_occ[room_idx] if 0 <= room_idx < room_count else None
+        section_rows = [cache.section_occ[section] for section in problem.event_sections[idx]]
+        for slot in range(max(0, start), min(start + event.duration, total_slots)):
+            if int(teacher_row[slot]) > 1:
+                conflicts.add(idx)
+                break
+            if room_row is not None and int(room_row[slot]) > 1:
+                conflicts.add(idx)
+                break
+            if any(int(row[slot]) > 1 for row in section_rows):
+                conflicts.add(idx)
+                break
+    event_lookup = {event.event_id: i for i, event in enumerate(problem.events)}
+    for rule in problem.hard_rules:
+        for violation in rule.violations(problem, list(solution.placements)):
+            conflicts.update(event_lookup[event_id] for event_id in violation.event_ids if event_id in event_lookup)
+    return sorted(conflicts)
+
+
+def _conflict_events_reference(problem, solution: Solution) -> list[int]:
+    """Original O(events^2) conflict scan, retained as a test oracle."""
 
     cache = build_cache(problem, solution)
     conflicts: set[int] = set()
