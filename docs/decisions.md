@@ -1,9 +1,9 @@
-# Decisions log — Spec 3 (GA + shared solver infrastructure)
+# Decisions log — Specs 3–4 (GA, SA + shared solver infrastructure)
 
-This file records the design decisions taken while implementing Spec 3, the two
-approved deviations from the written spec, and the profiling numbers required by
-acceptance criterion 9. It complements `CONTEXT.md` (frozen interfaces) and
-`specs/spec_3_genetic_algorithm.md` (requirements).
+This file records decisions and measured results for Specs 3 and 4, approved
+deviations from the written specs, and the profiling numbers required by their
+acceptance criteria. It complements `CONTEXT.md` (frozen interfaces) and the
+individual spec documents.
 
 ---
 
@@ -477,3 +477,112 @@ Acceptance criterion 10 (at least 9 of 10 seeds feasible) passes.
   `time_budget_s` for equal-time runs; `operator_stats` and `timing` are already
   in `extra`.
 - The `slow` base test is excluded with `pytest -m "not slow"`.
+
+---
+
+## 10. Spec 4 — Simulated Annealing implementation
+
+Spec 4 adds `timetabler/solvers/sa_schedule.py` (temperature schedules and
+calibration), `sa_moves.py` (weighted neighbourhood selection and conflict
+bias), and `sa.py` (the SA driver and `solve_from` restricted-search API).
+`tests/test_sa.py` covers schedule math, calibration, Metropolis stream use,
+move-selection properties, exact budgets, reheating/stagnation gates,
+determinism, warm starts/locked events, schema parity and the verified base
+integration run. `scripts/profile_sa.py` is a manual, non-pytest benchmark.
+
+### 10.1 Decisions B1–B7
+
+| Decision | Final choice | Reason / measurement |
+| :--- | :--- | :--- |
+| B1 — cooling | `cooling="budget"` by default; geometric remains selectable | `alpha=0.999` would require about 1.7M moves to cool to `T_min`; the budget schedule reaches its floor within the run budget. |
+| B2 — calibration | Calibrate on worsening moves with `d_hv <= 0`, target acceptance 0.8; fallback `T0=0.05` only if no worsening samples exist | Hard-adding moves have a delta dominated by `W_H`; including them would set a temperature around the hard penalty and randomize soft search. Bisection achieved 0.8 within `1e-6` on the measured datasets. |
+| B3 — move mix / bias | Relocate/swap/room/day/lab-swap = `0.40/0.25/0.15/0.10/0.10`; `conflict_bias_q=0.5` | PRD proportions. A 100k-draw test measured `0.3997/0.2504/0.1495/0.0988/0.1016` for the weighted kind sampler. |
+| B4 — moves per temperature | `max(20, round(1.0 * num_events))` | Retains one pass over the event count per temperature step, with a useful floor for small test problems. |
+| B5 — reheating / stagnation | patience 40 steps, beta 0.3, max 2 reheats, no reheat at/after 80% progress; stagnation only after 50% progress and after reheats are exhausted | Prevents declaring convergence while still hot or while an allowed reheat remains. Tests verify each gate and budget-schedule rebasing. |
+| B6 — evaluation counting | 1 full initial evaluation; 1 delta evaluation per `delta_total`, calibration included; no second count for applying an accepted move; final verify/recompute excluded | Same counted unit as GA; `max_evaluations` is exact, including calibration. If it is smaller than requested calibration work, calibration is clamped to the remaining count. |
+| B7 — default budget | `max_evaluations = 75000` | Three sequential single-process 60 s runs on the idle profiling machine reached **77,928**, **78,060**, and **77,738** evaluations (seeds 0–2). Median = **77,928**; rounded down to the nearest 5,000 gives 75,000. Raw values are recorded here. |
+
+### 10.2 Profiling report
+
+Measurements below were made on the same machine as the Spec 3 profiling,
+single-process for throughput and B7 counts, with no concurrent benchmark
+workers. The independent final-default feasibility sweep used parallel processes
+as allowed by Spec 4.
+
+**Single-process base throughput, seed 0, 60 s wall-clock:**
+
+| Measure | Result |
+| :--- | ---: |
+| Evaluations (1 full + deltas) | 77,928 |
+| Iterations / second | 1,297.0 |
+| Mean delta evaluation time | 0.645 ms |
+| Proposal time | 6.224 s (10.6% of measured loop time) |
+| Delta time | 49.921 s (85.3%) |
+| Apply time | 2.223 s (3.8%) |
+| Conflict refresh | 0.140 s (0.2%) |
+| Bookkeeping | 0.042 s (0.1%) |
+| Final HV / soft cost | 0 / 7.518 |
+| Post-feasible proposals adding HV | 72,200 / 76,599 (94.3%); accepted 0.0% |
+| Post-feasible acceptance of other proposals | 57.9% |
+
+Conflict refresh was far below the requested ~15% threshold, so the public
+`conflict_events` path was retained; it was not changed to
+`conflict_event_indices(LightOccupancy)`. The throughput seed's acceptance
+trajectory moved from 0.200 at the first 255-move step to around 0.02–0.06 in
+the feasible cooling phase; best soft cost decreased from 13.019 at iteration
+1,275 to 7.518 at iteration 77,427.
+
+**Automatic calibration (500 proposals each, seed 0):**
+
+| Dataset | Events | `T0` | Achieved acceptance | Worsening samples used |
+| :--- | ---: | ---: | ---: | ---: |
+| `data/base` | 255 | 0.2188 | 0.8000 | 41 / 500 |
+| `data/scaled_50` | 129 | 0.3982 | 0.8000 | 64 / 500 |
+| `data/scaled_150` | 384 | 0.0923 | 0.8000 | 45 / 500 |
+
+**B7 raw evaluation counts, 60 s each, sequential:**
+
+```text
+seed 0: 77,928
+seed 1: 78,060
+seed 2: 77,738
+median: 77,928
+median rounded down to nearest 5,000: 75,000
+```
+
+**Final default feasibility/quality check:** 10 parallel independent seeds,
+each run with `max_evaluations=75000` (default budget):
+
+| Metric | Result |
+| :--- | ---: |
+| Feasible seeds | **10 / 10** |
+| Mean soft cost | **7.659** |
+| Minimum soft cost | **7.261** |
+| Maximum soft cost | **8.175** |
+| Mean evaluations | **75,000** |
+| GA reference mean soft cost at 60 s | **11.07** |
+
+The final default met the feasibility and quality targets, so the conditional
+reduced-`hard_weight` experiment was not triggered. No result from the earlier
+3-second smoke check is used as a finding or tuning decision.
+
+### 10.3 Spec 4 deviations and implementation notes
+
+| Deviation / clarification | Measured reason or correctness evidence |
+| :--- | :--- |
+| B7's placeholder default of 60,000 is replaced by 75,000. | This is the specified profile-derived decision: median single-process 60 s count was 77,928, rounded down to 5,000. |
+| The final default feasibility sweep uses an exact 75,000-evaluation cap rather than a time cap. | This checks the finalized default and is deterministic; mean evaluations were exactly 75,000. The separate B7 and throughput measurements remain single-process, time-budgeted measurements. |
+| Calibration is clamped to available evaluation budget, including a zero-sample calibration if the initial full evaluation exhausts the cap. | Keeps `max_evaluations` exact even when it is smaller than `calibration_moves`; regression tests cover caps of 1 and 100 and verify exact counts. This is consistent with the explicit budget requirement. |
+| `sample_legal_move(..., allowed=...)` appends the optional filter to the existing signature, and applies it to both selected events and swap partners. | Backward-compatible when omitted; 2,000 filtered SA proposals were checked with no locked-event violations, and omitted/explicit-`None` sampling was compared under identical RNG streams. |
+| A bounded guard stops with `stagnation` after more than `max(1000, moves_per_temp)` consecutive failed proposals. | Without it, a neighbourhood with no legal proposal would make no counted progress and could loop forever; failure is counted separately and does not inflate evaluations. Normal base profiling reported no material proposal-failure overhead. |
+| `extra["eval_time_ms"]` is mean time inside counted `delta_total` work, including calibration, not total wall time divided by all evaluations. | The separate timing table reports proposal/apply/conflict/bookkeeping overhead; on base, delta work averaged 0.645 ms while total throughput was 1,297 iterations/s. |
+| The debug conflict-cache assertion and full-evaluation drift check are opt-in (`_debug_check_conflicts=True`). | They are test diagnostics and would otherwise add repeated full conflict scans/evaluations to production throughput. The short debug tests passed; production refresh measured 0.2% of loop time. |
+
+No search-logic change was made in response to the conditional reduced-hard-
+weight clause: the 10-seed final-default check achieved 10/10 feasible and mean
+soft cost 7.659, below the GA reference 11.07.
+
+### 10.4 Spec 4 test coverage snapshot
+
+The full repository suite, including both slow base integration tests, passed
+**101 tests** after the final `max_evaluations=75000` default was set.

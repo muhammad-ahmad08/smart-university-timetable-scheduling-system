@@ -132,9 +132,9 @@ $$\text{Cost}(x) = W_H \cdot \text{HV}(x) + \sum_{i=1}^{11} w_i \cdot \tilde{P}_
 
 ## 7. Spec Roadmap Reference
 1. **Spec 1:** Data Models, Synthetic Dataset Generator & Multi-Pass Validation Loader — **complete**
-2. **Spec 2:** Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator — **implementation underway**
-3. **Spec 3:** Genetic Algorithm (GA) Solver
-4. **Spec 4:** Simulated Annealing (SA) Solver
+2. **Spec 2:** Event Expansion, Domain Filtering, Constraint Engine & Delta Evaluator — **complete**
+3. **Spec 3:** Genetic Algorithm (GA) Solver — **complete**
+4. **Spec 4:** Simulated Annealing (SA) Solver — **complete**
 5. **Spec 5:** Dynamic Re-Scheduling (3-Tier Repair) Engine
 6. **Spec 6:** Streamlit Web GUI (5-Page App)
 7. **Spec 7:** Automated Experimentation, Benchmarking & Report Asset Pipeline
@@ -480,3 +480,45 @@ names through `make_streams(seed, names)`. Spec 5 reuses `LightOccupancy`,
 `conflict_event_indices`, `vector_clash_counts`, `repair` and `solve_from`.
 Spec 7 writes `result.history` and `result.extra["operator_stats"/"timing"]`
 straight into its run records.
+
+### 8.5 Spec 4 — Simulated Annealing implementation snapshot
+
+Implemented under `timetabler/solvers/`:
+
+| File | Responsibility |
+| :--- | :--- |
+| `sa_schedule.py` | Geometric and budget-driven schedules, segment rebasing on reheating, `T0` calibration by bisection. |
+| `sa_moves.py` | Weighted five-kind neighbourhood selection, conflict-biased event choice, locked-event restriction. |
+| `sa.py` | SA `DEFAULT_PARAMS`, validation, `solve` / warm-start `solve_from`, Metropolis loop, callbacks, histories and result assembly. |
+| `scripts/profile_sa.py` | Manual calibration, throughput/time-split, 60 s evaluation and final-default feasibility report. |
+| `tests/test_sa.py` | Schedule/calibration/move tests, budget and stop gates, determinism, locks, result parity and slow base integration. |
+
+Public API additions (GA names remain unchanged):
+
+```python
+from timetabler.solvers import sa, solve_sa, solve_sa_from
+
+result = solve_sa(problem, {}, seed=0)
+# sa.DEFAULT_PARAMS is authoritative; max_evaluations defaults to 75,000.
+```
+
+`solve_sa` has the frozen shared signature
+`solve(problem, params, seed, callback=None) -> SolveResult`. `solve_sa_from`
+adds keyword-only `initial_solution` and `movable_events`; events outside the
+movable set cannot move or act as swap partners. `sample_legal_move` has the
+additive optional `allowed` index set, with unchanged unfiltered behavior when
+omitted.
+
+**Final profile decisions:** budget-driven cooling is the default and geometric
+cooling remains available. Three sequential, single-process 60 s base runs
+(seeds 0–2) reached 77,928, 78,060 and 77,738 evaluations; the median rounded
+down to the nearest 5,000 sets `max_evaluations = 75,000`. At that final cap,
+10/10 seeds were feasible; mean/min/max soft cost was 7.659/7.261/8.175, mean
+evaluations 75,000, versus the GA's 11.07 mean soft cost at 60 s. Throughput
+was 1,297 iterations/s on the single-process run. Conflict refresh was 0.2% of
+measured loop time, so the implementation retains `conflict_events` rather than
+switching to the `LightOccupancy` helper. Full decision details and explicit
+deviations are in `docs/decisions.md` §10.
+
+Verification after the final default: the full repository suite, including
+both slow integration tests, is the final release gate.

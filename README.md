@@ -3,11 +3,10 @@
 Assignment 3 (Complex Computing Problem) — automated university timetable
 scheduling with a Genetic Algorithm and Simulated Annealing.
 
-The repository implements **Spec 1**, **Spec 2** and **Spec 3**:
+The repository implements **Specs 1–4**:
 deterministic event expansion, legal domains, solution/move primitives,
-constraint evaluation, independent verification, and a Genetic Algorithm with
-shared solver infrastructure (the Simulated Annealing spec builds on the same
-API).
+constraint evaluation, independent verification, and comparable Genetic
+Algorithm (GA) and Simulated Annealing (SA) solvers using shared infrastructure.
 
 ## Setup
 
@@ -70,6 +69,9 @@ The tests cover:
 - move/delta purity and seeded initialization,
 - Spec 3 solver infrastructure, constructive seeding, GA operators, stop
   reasons, determinism, result schema and a tiny-dataset end-to-end run.
+- Spec 4 temperature schedules/calibration, move selection, exact budgets,
+  reheating/stagnation, warm starts/locked events, determinism and SA result
+  verification.
 
 The 60-second base integration test is marked `slow`:
 
@@ -121,7 +123,7 @@ The seeded greedy/min-conflicts feasibility witness reaches `HV == 0` on
 `data/base`. Spec 2 acceptance tests compare all five move kinds on random and
 near-feasible schedules and exercise 5,000 chained in-place moves with undo.
 
-## Solve a timetable (Spec 3 GA)
+## Solve a timetable (GA or SA)
 
 ```python
 from timetabler.data import load_dataset
@@ -144,6 +146,24 @@ print(result.best_cost.total)              # soft cost
 print(result.verification.is_feasible)     # independent check
 print(result.evaluations, result.full_evaluations, result.delta_evaluations)
 ```
+
+`solve` remains the public GA entry point. SA has the matching frozen signature
+through `solve_sa`; its `DEFAULT_PARAMS` (also available as `sa.DEFAULT_PARAMS`)
+set `cooling="budget"` and `max_evaluations=75000`:
+
+```python
+from timetabler.solvers import sa, solve_sa
+
+sa_result = solve_sa(problem, {}, seed=0)
+print(sa_result.stop_reason)                 # max_evaluations
+print(sa_result.best_cost.hard_violations)   # 0 means feasible
+print(sa_result.best_cost.total)             # soft cost when feasible
+print(sa_result.extra["schedule"])           # T0, Tmin, reheats, final temperature
+```
+
+`sa.solve_from(...)` additionally supports `initial_solution` and
+`movable_events` for warm-started restricted search. Events outside
+`movable_events` remain unchanged, including as swap partners.
 
 `SolveResult` carries the best solution, a freshly recomputed cost and
 verification, the sampled history, evaluation counts, stop reason, first-feasible
@@ -204,3 +224,15 @@ in CI). It prints generations reached for populations 50 and 100, per-phase
 timing, constructive-seeding HV, the first feasible generation, the
 `repair_fraction` sweep and the 10-seed feasibility result; pass `--json-out` to
 save the raw numbers. The measured report lives in `docs/decisions.md`.
+
+For SA, run the profile harness on an otherwise idle machine:
+
+```bash
+python scripts/profile_sa.py --time-budget 60 --budget-seeds 3 --seeds 10 --jobs 8
+```
+
+The three sequential single-process runs derive B7's evaluation default; the
+parallel seed sweep checks feasibility/quality. With the measured data in
+`docs/decisions.md`, B7 is `max_evaluations=75000`. SA reports counted delta
+evaluations separately from throughput because one SA delta is much cheaper
+than one GA full evaluation; equal wall-clock is the headline comparison.
