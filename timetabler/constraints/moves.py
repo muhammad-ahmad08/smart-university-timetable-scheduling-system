@@ -8,6 +8,42 @@ from typing import Any
 from timetabler.model.solution import Move, MoveKind, Solution, build_cache, cache_matches, is_legal_move
 
 
+def conflict_indices_from_occupancy(
+    problem,
+    teacher_occ,
+    section_occ,
+    room_occ,
+    placements,
+) -> list[int]:
+    """Return events whose resource cells hold more than one occupant.
+
+    This is the single O(events x duration) scan used by both the public
+    ``conflict_events`` (cache tables) and the solver layer's
+    ``conflict_event_indices`` (``LightOccupancy`` tables), so GA, SA and repair
+    cannot drift apart on what "in conflict" means.
+    """
+
+    conflicts: list[int] = []
+    total_slots = problem.config.total_slots
+    room_count = len(problem.room_ids)
+    for idx, event in enumerate(problem.events):
+        start, room_idx = placements[idx]
+        teacher_row = teacher_occ[problem.event_teacher[idx]]
+        room_row = room_occ[room_idx] if 0 <= room_idx < room_count else None
+        section_rows = [section_occ[section] for section in problem.event_sections[idx]]
+        for slot in range(max(0, start), min(start + event.duration, total_slots)):
+            if int(teacher_row[slot]) > 1:
+                conflicts.append(idx)
+                break
+            if room_row is not None and int(room_row[slot]) > 1:
+                conflicts.append(idx)
+                break
+            if any(int(row[slot]) > 1 for row in section_rows):
+                conflicts.append(idx)
+                break
+    return conflicts
+
+
 def conflict_events(problem, solution: Solution) -> list[int]:
     """Return sorted event indices involved in counted hard-constraint clashes.
 
@@ -20,24 +56,11 @@ def conflict_events(problem, solution: Solution) -> list[int]:
     """
 
     cache = solution._cache if cache_matches(problem, solution, solution._cache) else build_cache(problem, solution)
-    conflicts: set[int] = set()
-    total_slots = problem.config.total_slots
-    room_count = len(problem.room_ids)
-    for idx, event in enumerate(problem.events):
-        start, room_idx = solution.placements[idx]
-        teacher_row = cache.teacher_occ[problem.event_teacher[idx]]
-        room_row = cache.room_occ[room_idx] if 0 <= room_idx < room_count else None
-        section_rows = [cache.section_occ[section] for section in problem.event_sections[idx]]
-        for slot in range(max(0, start), min(start + event.duration, total_slots)):
-            if int(teacher_row[slot]) > 1:
-                conflicts.add(idx)
-                break
-            if room_row is not None and int(room_row[slot]) > 1:
-                conflicts.add(idx)
-                break
-            if any(int(row[slot]) > 1 for row in section_rows):
-                conflicts.add(idx)
-                break
+    conflicts = set(
+        conflict_indices_from_occupancy(
+            problem, cache.teacher_occ, cache.section_occ, cache.room_occ, solution.placements
+        )
+    )
     event_lookup = {event.event_id: i for i, event in enumerate(problem.events)}
     for rule in problem.hard_rules:
         for violation in rule.violations(problem, list(solution.placements)):

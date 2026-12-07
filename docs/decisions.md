@@ -95,9 +95,10 @@ event indices, including H10 rule violations.
 **Tests.** `_conflict_events_reference` is compared with the fast version on 20
 random base solutions and the near-feasible fixture in
 `tests/test_constraints.py`. `timetabler/solvers/common.py::conflict_event_indices`
-performs the same scan from `LightOccupancy` so Spec 4 (SA) can reuse it without
-building a `Solution` cache; it is compared with the O(n²) oracle on 20 random
-solutions and the near-feasible fixture in `tests/test_solvers.py`.
+calls the same shared `conflict_indices_from_occupancy` scan with the solver's
+`LightOccupancy` tables, so Spec 4 (SA) can reuse it without building a
+`Solution` cache; the solver-local wrapper is compared with the O(n²) oracle on
+50 random solutions and the near-feasible fixture in `tests/test_solvers.py`.
 
 **H10 fallback.** Custom H10 rules cannot be inferred from occupancy. Both
 `conflict_events` and `conflict_event_indices` fold in rule violations (the

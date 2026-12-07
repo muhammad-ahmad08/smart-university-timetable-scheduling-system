@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal, Sequence
 
 import numpy as np
 
-from timetabler.constraints import CostBreakdown, conflict_events
+from timetabler.constraints import CostBreakdown, conflict_events, conflict_indices_from_occupancy
 from timetabler.model import (
     Problem,
     Solution,
@@ -439,25 +439,9 @@ def conflict_event_indices(
 
     if ctx.has_h10_rules:
         return conflict_events(problem, solution)
-    conflicts: list[int] = []
-    total_slots = ctx.total_slots
-    room_count = len(problem.room_ids)
-    for index, event in enumerate(problem.events):
-        start, room_idx = solution.placements[index]
-        teacher_row = occ.teacher[problem.event_teacher[index]]
-        room_row = occ.room[room_idx] if 0 <= room_idx < room_count else None
-        section_rows = [occ.section[section] for section in problem.event_sections[index]]
-        for slot in range(max(0, start), min(start + event.duration, total_slots)):
-            if int(teacher_row[slot]) > 1:
-                conflicts.append(index)
-                break
-            if room_row is not None and int(room_row[slot]) > 1:
-                conflicts.append(index)
-                break
-            if any(int(row[slot]) > 1 for row in section_rows):
-                conflicts.append(index)
-                break
-    return conflicts
+    return conflict_indices_from_occupancy(
+        problem, occ.teacher, occ.section, occ.room, solution.placements
+    )
 
 
 def _json_safe(value: Any) -> Any:
