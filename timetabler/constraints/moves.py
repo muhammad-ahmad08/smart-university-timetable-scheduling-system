@@ -126,14 +126,31 @@ def sample_legal_move(
     kind: MoveKind,
     event_idx: int | None = None,
     attempts: int = 20,
+    allowed: frozenset[int] | None = None,
 ) -> Move | None:
-    """Sample a legal neighborhood move using only the caller-provided RNG."""
+    """Sample a legal neighborhood move using only the caller-provided RNG.
+
+    ``allowed`` restricts both the sampled event and any swap partner to a set of
+    event indices.  Spec 5 uses it to lock unaffected events during repair
+    without a second move implementation; ``allowed=None`` keeps the original
+    unrestricted behaviour exactly, including its random draws.
+    """
 
     if not problem.events:
         return None
+    if allowed is not None:
+        allowed = frozenset(index for index in allowed if 0 <= index < len(problem.events))
+        if not allowed:
+            return None
+        if event_idx is not None and event_idx not in allowed:
+            return None
     draw = lambda upper: int(rng.integers(upper)) if hasattr(rng, "integers") else rng.randrange(upper)
+    movable_indices = tuple(sorted(allowed)) if allowed is not None else None
     for _ in range(attempts):
-        idx = draw(len(problem.events)) if event_idx is None else event_idx
+        if event_idx is None:
+            idx = movable_indices[draw(len(movable_indices))] if movable_indices else draw(len(problem.events))
+        else:
+            idx = event_idx
         if not 0 <= idx < len(problem.events):
             return None
         event = problem.events[idx]
@@ -157,6 +174,7 @@ def sample_legal_move(
             eligible = [
                 i for i, other in enumerate(problem.events)
                 if i != idx and other.duration == event.duration
+                and (allowed is None or i in allowed)
                 and (kind != "lab_swap" or (event.duration == 3 and other.duration == 3))
             ]
             if not eligible:
