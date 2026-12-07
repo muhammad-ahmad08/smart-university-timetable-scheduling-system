@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from math import ceil
+from statistics import mean
+from time import perf_counter
+import warnings
+
 import numpy as np
 import pytest
 
@@ -20,7 +25,10 @@ from timetabler.solvers import (
     LightOccupancy,
     build_context,
     conflict_event_indices,
+    constructive_solution,
+    greedy_solution,
     history_sample,
+    initial_population,
     make_streams,
     vector_clash_counts,
 )
@@ -144,3 +152,48 @@ def test_eval_counter_and_budget_priority() -> None:
     assert Budget(0.0, None, counter).exhausted() == "time_budget"
     assert Budget(0.0, 5, counter).exhausted() == "max_evaluations"
     assert Budget(60.0, 50, counter).exhausted() is None
+
+
+def test_constructive_solutions_are_legal_and_reproducible(base_problem) -> None:
+    context = build_context(base_problem)
+    first = constructive_solution(base_problem, 5, 3, 0.1, context)
+    second = constructive_solution(base_problem, 5, 3, 0.1, context)
+    assert first.placements == second.placements
+    assert all(
+        placement in base_problem.domain_sets[index]
+        for index, placement in enumerate(first.placements)
+    )
+    assert constructive_solution(base_problem, 6, 3, 0.1, context).placements != first.placements
+
+    greedy_a = greedy_solution(base_problem, context)
+    greedy_b = greedy_solution(base_problem, context)
+    assert greedy_a.placements == greedy_b.placements
+    assert constructive_solution(base_problem, 999, 1, 0.0, context).placements == greedy_a.placements
+
+
+def test_constructive_beats_random_and_is_fast(base_problem) -> None:
+    context = build_context(base_problem)
+    started = perf_counter()
+    constructive_hv = [
+        evaluate(base_problem, constructive_solution(base_problem, seed, 3, 0.1, context)).hard_violations
+        for seed in range(10)
+    ]
+    per_solution_s = (perf_counter() - started) / 10
+    random_hv = [evaluate(base_problem, random_solution(base_problem, seed)).hard_violations for seed in range(10)]
+    assert mean(constructive_hv) < mean(random_hv)
+    assert per_solution_s < 1.0, f"constructive build took {per_solution_s:.3f}s"
+    if per_solution_s > 0.25:
+        warnings.warn(f"constructive build {per_solution_s:.3f}s exceeded the 0.25s target", stacklevel=2)
+
+
+def test_initial_population_is_reproducible_and_sized(base_problem) -> None:
+    context = build_context(base_problem)
+    first = initial_population(base_problem, context, 20, 0.5, make_streams(3))
+    second = initial_population(base_problem, context, 20, 0.5, make_streams(3))
+    assert len(first) == 20
+    assert ceil(0.5 * 20) == 10
+    assert [solution.placements for solution in first] == [solution.placements for solution in second]
+    constructive_hv = [evaluate(base_problem, solution).hard_violations for solution in first[:10]]
+    random_hv = [evaluate(base_problem, solution).hard_violations for solution in first[10:]]
+    assert mean(constructive_hv) < mean(random_hv)
+    assert len(initial_population(base_problem, context, 7, 1.0, make_streams(4))) == 7
