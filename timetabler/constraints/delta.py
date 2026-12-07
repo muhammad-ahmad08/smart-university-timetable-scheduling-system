@@ -12,11 +12,12 @@ from timetabler.model.solution import (
     _resulting_placements,
     apply_move,
     build_cache,
+    cache_matches,
     is_legal_move,
 )
 
 from .evaluator import CostBreakdown, evaluate
-from .soft import S3_AVOID_COST, S3_AVAILABLE_COST, _long_run_penalty
+from .soft import _long_run_penalty, separable_soft_raw
 
 
 @dataclass(frozen=True)
@@ -173,8 +174,8 @@ def _incremental_breakdown(problem, solution, move):
     # Event-local terms (S3, S7-S9, S11).
     for idx in changed:
         event = problem.events[idx]
-        raw_old = _event_terms(problem, event, solution.placements[idx])
-        raw_new = _event_terms(problem, event, placements_after[idx])
+        raw_old = separable_soft_raw(problem, idx, solution.placements[idx])
+        raw_new = separable_soft_raw(problem, idx, placements_after[idx])
         for term in ("S3", "S7", "S8", "S9", "S11"):
             difference = raw_new[term] - raw_old[term]
             raw[term] += difference
@@ -232,11 +233,7 @@ def _incremental_breakdown(problem, solution, move):
 
 
 def _cache_matches(problem, solution, cache) -> bool:
-    return (
-        cache is not None
-        and cache.signature == tuple(solution.placements)
-        and cache.problem_key == (id(problem), problem.config.hard_weight, tuple(sorted(problem.config.weights.items())))
-    )
+    return cache_matches(problem, solution, cache)
 
 
 def _baseline_cost(problem, solution) -> CostBreakdown:
@@ -275,28 +272,6 @@ def _row_day_idle(problem, row, day):
 
 def _row_day_run(problem, row, day):
     return _long_run_penalty(_row_day_periods(problem, row, day))
-
-
-def _event_terms(problem, event, placement):
-    start, room_idx = placement
-    periods = problem.config.slots_per_day
-    slots = tuple(slot for slot in range(start, start + event.duration) if 0 <= slot < problem.config.total_slots)
-    teacher_idx = problem.teacher_index[event.teacher_id]
-    declared_preference = problem.teacher_has_preferences[teacher_idx]
-    s3 = 0.0
-    for slot in slots:
-        status = problem.dataset.status_for(event.teacher_id, slot)
-        s3 += S3_AVOID_COST if status == "avoid" else (
-            S3_AVAILABLE_COST if status == "available" and declared_preference else 0.0
-        )
-    room = problem.dataset.rooms[problem.room_ids[room_idx]]
-    return {
-        "S3": s3,
-        "S7": float(event.course_type == "lecture" and start % periods + event.duration == periods),
-        "S8": float(bool(set(slots).intersection(problem.config.friday_break_slots))),
-        "S9": float(bool(set(slots).intersection(problem.config.reserved_blocks))),
-        "S11": max(0.0, (room.capacity - event.audience_size) / room.capacity),
-    }
 
 
 def _offering_repeat_penalty(problem, placements, offering_id):

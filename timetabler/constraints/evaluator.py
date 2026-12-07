@@ -7,7 +7,7 @@ from math import comb
 from typing import Any
 
 from timetabler.data.schemas import DEFAULT_WEIGHTS
-from timetabler.model.solution import Solution, build_cache
+from timetabler.model.solution import Solution, build_cache, cache_matches
 
 from .soft import evaluate_soft
 
@@ -84,6 +84,23 @@ def evaluate(problem, solution: Solution) -> CostBreakdown:
     cache.breakdown = result
     solution._cache = cache
     return result
+
+
+def current_cost(problem, solution: Solution) -> tuple[float, int]:
+    """Return ``(total, hard_violations)`` from the solution cache in O(1).
+
+    GA mutation and repair move the solution in place and then need its cost
+    immediately.  Recomputing the full objective there would dominate the run,
+    so solvers read the breakdown that ``apply_move_inplace`` stored.  If the
+    cache is missing or stale we fall back to a full ``evaluate``; the result is
+    therefore always identical to ``evaluate(...).total/.hard_violations``.
+    """
+
+    cache = solution._cache
+    if cache_matches(problem, solution, cache) and isinstance(cache.breakdown, CostBreakdown):
+        return cache.breakdown.total, cache.breakdown.hard_violations
+    breakdown = evaluate(problem, solution)
+    return breakdown.total, breakdown.hard_violations
 
 
 def _hard_incidents_for(problem, occupancy, entity_id: str, kind: str) -> int:

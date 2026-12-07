@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from copy import deepcopy
-from typing import Literal, TYPE_CHECKING
+from typing import Literal, Sequence, TYPE_CHECKING
 
 import numpy as np
 
@@ -44,6 +44,17 @@ class Solution:
     placements: list[Placement]
     _cache: EvalCache | None = field(default=None, compare=False, repr=False)
 
+    @classmethod
+    def from_placements(cls, placements: "Sequence[Placement]") -> Solution:
+        """Build a solution from an arbitrary placement sequence.
+
+        Solver code often produces placements as a list, tuple or numpy row;
+        this keeps that conversion in one place and makes the cache contract
+        (``None`` until evaluated) explicit.
+        """
+
+        return cls(list(placements))
+
     def clone(self) -> Solution:
         return Solution(list(self.placements), self._cache.clone() if self._cache is not None else None)
 
@@ -53,6 +64,21 @@ class Solution:
     def set(self, problem: Problem, event_id: str, placement: Placement) -> None:
         self.placements[problem.event_index[event_id]] = placement
         self._cache = None
+
+
+def cache_matches(problem: Problem, solution: Solution, cache: EvalCache | None) -> bool:
+    """Return whether ``cache`` was built for this exact solution and problem.
+
+    The problem key intentionally uses ``id(problem)`` plus the weights: two
+    structurally identical problems are still distinct inputs, and a reweighted
+    problem must invalidate costs computed under the old weights.
+    """
+
+    return (
+        cache is not None
+        and cache.signature == tuple(solution.placements)
+        and cache.problem_key == (id(problem), problem.config.hard_weight, tuple(sorted(problem.config.weights.items())))
+    )
 
 
 @dataclass(frozen=True)

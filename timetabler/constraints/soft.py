@@ -7,10 +7,15 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from timetabler.model.problem import Problem
-    from timetabler.model.solution import Solution
+    from timetabler.model.solution import Placement, Solution
 
 S3_AVOID_COST = 1.0
 S3_AVAILABLE_COST = 0.25
+
+# Terms that depend on exactly one event and its placement.  Splitting them out
+# lets constructive search and repair score a placement without a full
+# recompute while still sharing one implementation with ``evaluate``.
+SEPARABLE_TERMS = ("S3", "S7", "S8", "S9", "S11")
 
 
 def evaluate_soft(problem: Problem, solution: Solution):
@@ -140,6 +145,39 @@ def evaluate_soft(problem: Problem, solution: Solution):
         section_parts[demand.section_id]["S10"] += weighted
 
     return raw, teacher_parts, section_parts
+
+
+def separable_soft_raw(problem: Problem, event_idx: int, placement: Placement) -> dict[str, float]:
+    """Raw S3, S7, S8, S9 and S11 contribution of one event at one placement.
+
+    These five terms do not depend on any other event, which is what lets the
+    constructive heuristic and repair score a placement in isolation.  Keeping
+    this function as the single implementation (``evaluate_soft`` and the delta
+    evaluator both follow the same rules) prevents silent drift between the
+    reference objective and the fast solver paths.
+    """
+
+    event = problem.events[event_idx]
+    start, room_idx = placement
+    periods = problem.config.slots_per_day
+    total_slots = problem.config.total_slots
+    slots = tuple(slot for slot in range(start, start + event.duration) if 0 <= slot < total_slots)
+    teacher_idx = problem.teacher_index[event.teacher_id]
+    declared_preference = problem.teacher_has_preferences[teacher_idx]
+    s3 = 0.0
+    for slot in slots:
+        status = problem.dataset.status_for(event.teacher_id, slot)
+        s3 += S3_AVOID_COST if status == "avoid" else (
+            S3_AVAILABLE_COST if status == "available" and declared_preference else 0.0
+        )
+    room = problem.dataset.rooms[problem.room_ids[room_idx]]
+    return {
+        "S3": s3,
+        "S7": float(event.course_type == "lecture" and start % periods + event.duration == periods),
+        "S8": float(bool(set(slots).intersection(problem.config.friday_break_slots))),
+        "S9": float(bool(set(slots).intersection(problem.config.reserved_blocks))),
+        "S11": max(0.0, (room.capacity - event.audience_size) / room.capacity),
+    }
 
 
 def _long_run_penalty(occupied: set[int]) -> int:
