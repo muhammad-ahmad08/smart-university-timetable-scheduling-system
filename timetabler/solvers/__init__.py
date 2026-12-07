@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from . import sa
 from .constructive import constructive_solution, greedy_solution, initial_population
 from .ga import DEFAULT_PARAMS, resolve_params, solve, solve_from
+from .sa import DEFAULT_PARAMS as SA_DEFAULT_PARAMS
+from .sa import resolve_params as sa_resolve_params
+from .sa import solve as solve_sa
+from .sa import solve_from as solve_sa_from
 from .ga_operators import (
     MUTATION_KINDS,
     RepairStats,
@@ -47,4 +52,5 @@ __all__ = [
     "mutation_probabilities", "pick_parents", "repair", "roulette_select",
     "resolve_params", "section_block_children", "solve", "solve_from",
     "tournament_select", "uniform_children", "vector_clash_counts",
+    "sa", "SA_DEFAULT_PARAMS", "sa_resolve_params", "solve_sa", "solve_sa_from",
 ]
