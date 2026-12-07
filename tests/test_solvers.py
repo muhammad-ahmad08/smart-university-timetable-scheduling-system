@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from math import ceil
 from statistics import mean
 from time import perf_counter
@@ -9,6 +10,9 @@ import warnings
 
 import numpy as np
 import pytest
+
+from timetabler.data import Offering
+from timetabler.model import Solution, build_cache, build_problem, random_solution
 
 from timetabler.constraints import (
     SEPARABLE_TERMS,
@@ -18,7 +22,7 @@ from timetabler.constraints import (
     separable_soft_raw,
 )
 from timetabler.constraints.moves import _conflict_events_reference
-from timetabler.model import Solution, random_solution
+from timetabler.model import Solution, build_cache, build_problem, random_solution
 from timetabler.solvers import (
     Budget,
     EvalCounter,
@@ -26,12 +30,41 @@ from timetabler.solvers import (
     build_context,
     conflict_event_indices,
     constructive_solution,
+    copy_elites,
+    crossover,
+    diversity,
+    elite_indices,
     greedy_solution,
     history_sample,
     initial_population,
     make_streams,
+    mutate,
+    pick_parents,
+    repair,
+    roulette_select,
+    section_block_children,
+    tournament_select,
     vector_clash_counts,
 )
+
+MUTATION_MIX = {"relocate": 0.40, "room": 0.15, "day": 0.15, "swap": 0.20, "lab_swap": 0.10}
+
+
+def _operator_params(**overrides):
+    params = {
+        "p_c": 0.8,
+        "crossover_mix": 0.5,
+        "p_m": 0.02,
+        "selection": "tournament",
+        "tournament_k": 3,
+        "mutation_mix": dict(MUTATION_MIX),
+    }
+    params.update(overrides)
+    return params
+
+
+def _operator_stats():
+    return {"mutations_applied": {}, "mutation_failed": 0}
 
 
 def test_separable_terms_sum_to_full_evaluation(base_problem) -> None:
@@ -197,3 +230,236 @@ def test_initial_population_is_reproducible_and_sized(base_problem) -> None:
     random_hv = [evaluate(base_problem, solution).hard_violations for solution in first[10:]]
     assert mean(constructive_hv) < mean(random_hv)
     assert len(initial_population(base_problem, context, 7, 1.0, make_streams(4))) == 7
+
+
+def test_tournament_selection_ties_and_elites(tiny_problem) -> None:
+    costs = np.array([5.0, 1.0, 3.0, 1.0, 4.0])
+    rng = np.random.default_rng(0)
+    assert tournament_select(costs, 5, rng) == 1
+    assert tournament_select(np.array([2.0, 2.0]), 2, np.random.default_rng(1)) == 0
+    assert elite_indices(costs, 2) == [1, 3]
+    population = [random_solution(tiny_problem, seed) for seed in range(5)]
+    elites = copy_elites(population, costs, 2)
+    assert [elite.placements for elite in elites] == [
+        population[1].placements,
+        population[3].placements,
+    ]
+
+
+def test_roulette_favours_lower_cost() -> None:
+    rng = np.random.default_rng(2)
+    costs = np.array([1.0, 100.0])
+    counts = [0, 0]
+    for _ in range(10_000):
+        counts[roulette_select(costs, rng)] += 1
+    assert counts[0] > 7_000
+    assert counts[0] + counts[1] == 10_000
+
+
+def test_pick_parents_returns_distinct_indices(tiny_problem) -> None:
+    costs = np.array([3.0, 2.0, 1.0, 4.0])
+    rng = np.random.default_rng(5)
+    for _ in range(100):
+        first, second = pick_parents(costs, _operator_params(), rng)
+        assert first != second
+        assert 0 <= first < len(costs) and 0 <= second < len(costs)
+
+
+def test_crossover_children_are_in_domain_and_parent_genes(tiny_problem) -> None:
+    parent_a = random_solution(tiny_problem, 10)
+    parent_b = random_solution(tiny_problem, 11)
+    params = _operator_params(p_c=1.0)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        first, second, operator = crossover(tiny_problem, parent_a, parent_b, params, rng)
+        assert operator in {"section_block", "uniform"}
+        for child in (first, second):
+            for index, placement in enumerate(child.placements):
+                assert placement in tiny_problem.domain_sets[index]
+                assert placement in (parent_a.placements[index], parent_b.placements[index])
+
+
+def test_crossover_pc_zero_clones_and_mix_selects_operator(tiny_problem) -> None:
+    parent_a = random_solution(tiny_problem, 20)
+    parent_b = random_solution(tiny_problem, 21)
+    first, second, operator = crossover(
+        tiny_problem, parent_a, parent_b, _operator_params(p_c=0.0), np.random.default_rng(0)
+    )
+    assert operator == "clone"
+    assert first.placements == parent_a.placements
+    assert second.placements == parent_b.placements
+    _, _, operator = crossover(
+        tiny_problem, parent_a, parent_b, _operator_params(p_c=1.0, crossover_mix=1.0), np.random.default_rng(0)
+    )
+    assert operator == "section_block"
+    _, _, operator = crossover(
+        tiny_problem, parent_a, parent_b, _operator_params(p_c=1.0, crossover_mix=0.0), np.random.default_rng(0)
+    )
+    assert operator == "uniform"
+
+
+def test_section_block_follows_any_section_rule(tiny_problem, tiny_dataset) -> None:
+    parent_a = random_solution(tiny_problem, 30)
+    parent_b = random_solution(tiny_problem, 31)
+    sections = frozenset({"SEC-A"})
+    first, second = section_block_children(tiny_problem, parent_a, parent_b, sections)
+    for index, event in enumerate(tiny_problem.events):
+        take_b = "SEC-A" in event.section_ids
+        assert first.placements[index] == (parent_b if take_b else parent_a).placements[index]
+        assert second.placements[index] == (parent_a if take_b else parent_b).placements[index]
+
+    shared = tiny_dataset.model_copy(
+        update={
+            "offerings": [
+                *tiny_dataset.offerings,
+                Offering(
+                    offering_id="O-SH",
+                    course_id="C-A",
+                    section_ids=["SEC-A", "SEC-B"],
+                    teacher_id="T-A",
+                ),
+            ]
+        }
+    )
+    problem = build_problem(shared)
+    shared_event = next(event for event in problem.events if event.event_id == "O-SH-S1")
+    shared_index = problem.event_index[shared_event.event_id]
+    parent_a = random_solution(problem, 32)
+    parent_b = random_solution(problem, 33)
+    first, _ = section_block_children(problem, parent_a, parent_b, frozenset({"SEC-A"}))
+    assert first.placements[shared_index] == parent_b.placements[shared_index]
+
+
+def test_mutation_zero_probability_is_a_no_op(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 40)
+    evaluate(tiny_problem, solution)
+    context = build_context(tiny_problem)
+    occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+    counter = EvalCounter()
+    stats = _operator_stats()
+    before = list(solution.placements)
+    mutate(tiny_problem, context, solution, occupancy, _operator_params(p_m=0.0), np.random.default_rng(0), counter, stats)
+    assert solution.placements == before
+    assert counter.total == 0
+    assert stats["mutations_applied"] == {}
+
+
+def test_mutation_stays_in_domain_and_keeps_cache_fresh(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 41)
+    evaluate(tiny_problem, solution)
+    context = build_context(tiny_problem)
+    occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+    counter = EvalCounter()
+    stats = _operator_stats()
+    mutate(tiny_problem, context, solution, occupancy, _operator_params(p_m=1.0), np.random.default_rng(1), counter, stats)
+    assert counter.delta > 0
+    assert all(placement in tiny_problem.domain_sets[index] for index, placement in enumerate(solution.placements))
+    fresh = build_cache(tiny_problem, solution)
+    assert np.array_equal(solution._cache.teacher_occ, fresh.teacher_occ)
+    assert np.array_equal(solution._cache.section_occ, fresh.section_occ)
+    assert np.array_equal(solution._cache.room_occ, fresh.room_occ)
+    assert solution._cache.signature == fresh.signature
+
+
+def test_mutation_zero_weight_kinds_are_never_used(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 42)
+    evaluate(tiny_problem, solution)
+    context = build_context(tiny_problem)
+    occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+    stats = _operator_stats()
+    mix = {"relocate": 0.0, "room": 1.0, "day": 0.0, "swap": 0.0, "lab_swap": 0.0}
+    mutate(
+        tiny_problem,
+        context,
+        solution,
+        occupancy,
+        _operator_params(p_m=1.0, mutation_mix=mix),
+        np.random.default_rng(2),
+        EvalCounter(),
+        stats,
+    )
+    assert stats["mutations_applied"].get("room", 0) > 0
+    assert set(stats["mutations_applied"]).issubset({"room", "relocate"})
+
+
+def test_mutation_lab_swap_falls_back_on_theory_events(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 43)
+    evaluate(tiny_problem, solution)
+    context = build_context(tiny_problem)
+    occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+    stats = _operator_stats()
+    mix = {"relocate": 0.0, "room": 0.0, "day": 0.0, "swap": 0.0, "lab_swap": 1.0}
+    mutate(
+        tiny_problem,
+        context,
+        solution,
+        occupancy,
+        _operator_params(p_m=1.0, mutation_mix=mix),
+        np.random.default_rng(3),
+        EvalCounter(),
+        stats,
+    )
+    assert stats["mutations_applied"].get("relocate", 0) > 0
+    assert all(placement in tiny_problem.domain_sets[index] for index, placement in enumerate(solution.placements))
+
+
+def test_repair_removes_hand_built_clash(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 50)
+    shared_placement = next(
+        placement
+        for placement in tiny_problem.domains[tiny_problem.events[0].event_id]
+        if placement in tiny_problem.domain_sets[1]
+    )
+    solution.placements[0] = shared_placement
+    solution.placements[1] = shared_placement
+    evaluate(tiny_problem, solution)
+    context = build_context(tiny_problem)
+    occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+    stats = repair(tiny_problem, context, solution, occupancy, 20, np.random.default_rng(0), EvalCounter())
+    assert stats.hv_before > 0
+    assert stats.hv_after == 0
+    assert stats.moves <= stats.steps <= 20
+
+
+def test_repair_never_increases_hv_over_random_children(tiny_problem) -> None:
+    context = build_context(tiny_problem)
+    rng = np.random.default_rng(3)
+    for seed in range(200):
+        solution = random_solution(tiny_problem, seed)
+        evaluate(tiny_problem, solution)
+        occupancy = LightOccupancy.from_solution(tiny_problem, solution)
+        stats = repair(tiny_problem, context, solution, occupancy, 5, rng, EvalCounter())
+        assert stats.hv_after <= stats.hv_before
+
+
+def test_repair_is_deterministic_given_its_stream(tiny_problem) -> None:
+    solution = random_solution(tiny_problem, 51)
+    shared_placement = next(
+        placement
+        for placement in tiny_problem.domains[tiny_problem.events[0].event_id]
+        if placement in tiny_problem.domain_sets[1]
+    )
+    solution.placements[0] = shared_placement
+    solution.placements[1] = shared_placement
+    context = build_context(tiny_problem)
+
+    def run():
+        state = solution.clone()
+        evaluate(tiny_problem, state)
+        occupancy = LightOccupancy.from_solution(tiny_problem, state)
+        stats = repair(tiny_problem, context, state, occupancy, 10, np.random.default_rng(9), EvalCounter())
+        return state.placements, stats
+
+    assert run() == run()
+
+
+def test_diversity_matches_bruteforce_hamming(tiny_problem) -> None:
+    population = [random_solution(tiny_problem, seed) for seed in range(6)]
+    event_count = len(tiny_problem.events)
+    brute = mean(
+        sum(first.placements[i] != second.placements[i] for i in range(event_count)) / event_count
+        for first, second in combinations(population, 2)
+    )
+    assert diversity(tiny_problem, population) == pytest.approx(brute, abs=1e-12)
+    assert diversity(tiny_problem, [population[0]] * 3) == 0.0
+    assert 0.0 < diversity(tiny_problem, population) <= 1.0
