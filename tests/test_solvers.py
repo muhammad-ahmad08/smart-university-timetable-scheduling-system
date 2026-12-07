@@ -128,7 +128,7 @@ def test_vector_clash_counts_matches_clash_count_for(base_problem) -> None:
 
     context = build_context(base_problem)
     rng = np.random.default_rng(11)
-    for seed in range(5):
+    for seed in range(20):
         solution = random_solution(base_problem, seed)
         occupancy = LightOccupancy.from_solution(base_problem, solution)
         sampled = rng.choice(len(base_problem.events), size=8, replace=False)
@@ -147,7 +147,7 @@ def test_conflict_event_indices_matches_pairwise_reference(base_problem, near_fe
     """The solver-local conflict scan must agree with the O(n^2) oracle."""
 
     context = build_context(base_problem)
-    for seed in range(20):
+    for seed in range(50):
         solution = random_solution(base_problem, seed)
         occupancy = LightOccupancy.from_solution(base_problem, solution)
         assert conflict_event_indices(base_problem, context, occupancy, solution) == _conflict_events_reference(
