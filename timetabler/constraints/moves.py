@@ -5,7 +5,17 @@ from __future__ import annotations
 from itertools import combinations
 from typing import Any
 
-from timetabler.model.solution import Move, MoveKind, Solution, build_cache, cache_matches, is_legal_move
+from timetabler.model.solution import (
+    IllegalMoveError,
+    Move,
+    MoveKind,
+    Placement,
+    Solution,
+    _resulting_placements,
+    build_cache,
+    cache_matches,
+    is_legal_move,
+)
 
 
 def conflict_indices_from_occupancy(
@@ -117,6 +127,25 @@ def clash_count_for(problem, solution: Solution, event_idx: int, placement: tupl
             count += int(room_idx == other_room)
             count += len(set(event.section_ids).intersection(other.section_ids))
     return count
+
+
+def move_effects(problem, solution: Solution, move: Move) -> list[tuple[int, Placement]]:
+    """Return the ``(event_idx, new_placement)`` pairs a legal move would produce.
+
+    Repair needs this so it never re-implements swap/relocate semantics: the
+    returned placements are exactly what ``apply_move``/``apply_move_inplace``
+    would write.  Illegal moves raise ``IllegalMoveError`` for the same reason
+    ``apply_move`` does — silently returning a partial effect would let the
+    perturbation tracker drift from the solution.
+    """
+
+    if not is_legal_move(problem, solution, move):
+        raise IllegalMoveError(f"illegal move: {move}")
+    placements = _resulting_placements(problem, solution, move)
+    changed = {problem.event_index[move.event_id]}
+    if move.other_event_id is not None and move.other_event_id in problem.event_index:
+        changed.add(problem.event_index[move.other_event_id])
+    return [(index, placements[index]) for index in sorted(changed)]
 
 
 def sample_legal_move(

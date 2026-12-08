@@ -10,7 +10,7 @@ import pytest
 
 from timetabler.data import load_dataset
 from timetabler.model import EmptyDomainError, Move, Solution, Violation, apply_move, build_problem, explain_domain, random_solution, verify
-from timetabler.constraints import PROFILES, delta, delta_total, evaluate, reweight
+from timetabler.constraints import PROFILES, delta, delta_total, evaluate, move_effects, reweight
 from timetabler.constraints import conflict_events
 from timetabler.constraints.moves import _conflict_events_reference
 
@@ -117,6 +117,29 @@ def test_each_move_kind_matches_full_recompute(tiny_problem, move) -> None:
     assert quick.legal
     assert quick.new_hv == expected.hard_violations
     assert quick.new_total == pytest.approx(expected.total, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        Move("relocate", "O-A-S1", new_start=2, new_room_idx=2),
+        Move("swap", "O-A-S1", other_event_id="O-B-S1"),
+        Move("room", "O-A-S1", new_room_idx=2),
+        Move("day", "O-A-S1", new_start=6),
+        Move("lab_swap", "O-L-S1", other_event_id="O-L2-S1"),
+    ],
+)
+def test_move_effects_match_apply_move(tiny_problem, move) -> None:
+    """Repair's move-effect helper must be the exact apply_move oracle."""
+
+    solution = _valid_solution(tiny_problem)
+    applied = apply_move(tiny_problem, solution, move)
+    effects = move_effects(tiny_problem, solution, move)
+    assert [index for index, _ in effects] == sorted({tiny_problem.event_index[move.event_id]} | (
+        {tiny_problem.event_index[move.other_event_id]} if move.other_event_id else set()
+    ))
+    for index, placement in effects:
+        assert placement == applied.placements[index]
 
 
 def test_conflict_events_fast_matches_pairwise_reference(base_problem, near_feasible_solution) -> None:
