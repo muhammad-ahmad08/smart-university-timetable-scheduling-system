@@ -23,7 +23,23 @@ class DomainExplanation:
 
 
 class EmptyDomainError(ValueError):
-    """Raised when an event has no legal placement in a built problem."""
+    """Raised when an event has no legal placement in a built problem.
+
+    ``events`` and ``explanations`` are exposed so the repair engine can turn
+    an infeasible disruption into actionable per-event filter counts without
+    re-running the domain diagnostics.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        events: list[str] | None = None,
+        explanations: list[DomainExplanation] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.events = list(events or [])
+        self.explanations = list(explanations or [])
 
 
 _FILTERS = ("day_boundary", "teacher_availability", "room_type", "capacity", "room_closures", "friday_break", "H10")
@@ -78,12 +94,18 @@ def precompute_domains(dataset: Dataset, events: tuple[Event, ...], room_ids: tu
         domains[event.event_id] = tuple(sorted(legal))
     empty = [event.event_id for event in events if not domains[event.event_id]]
     if empty:
+        explanations = [
+            explain_domain(problem or dataset, event_id, events=events, hard_rules=hard_rules)
+            for event_id in empty
+        ]
         raise EmptyDomainError(
             "events have empty placement domains: "
             + ", ".join(
-                f"{event_id}: {explain_domain(problem or dataset, event_id, events=events, hard_rules=hard_rules)}"
-                for event_id in empty
-            )
+                f"{event_id}: {explanation}"
+                for event_id, explanation in zip(empty, explanations)
+            ),
+            events=empty,
+            explanations=explanations,
         )
     return domains
 

@@ -204,8 +204,11 @@ def test_domain_filters_explanation_and_reserved_blocks(tiny_dataset) -> None:
 
 def test_empty_domains_raise_actionable_error(tiny_dataset) -> None:
     dataset = tiny_dataset.model_copy(update={"rooms": {"LAB": tiny_dataset.rooms["LAB"]}})
-    with pytest.raises(EmptyDomainError, match="O-A-S1"):
+    with pytest.raises(EmptyDomainError, match="O-A-S1") as error:
         build_problem(dataset)
+    assert error.value.events
+    assert len(error.value.explanations) == len(error.value.events)
+    assert error.value.explanations[0].event_id in error.value.events
 
 
 def test_seeded_solution_profiles_and_reweight(tiny_problem) -> None:
