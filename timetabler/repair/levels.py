@@ -6,8 +6,21 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Sequence
 
-from timetabler.constraints import current_cost, delta_total
-from timetabler.model import Move, Placement, Problem, Solution, apply_move_inplace
+from timetabler.constraints import (
+    clash_count_for,
+    conflict_events,
+    current_cost,
+    delta_total,
+)
+from timetabler.model import (
+    Move,
+    Placement,
+    Problem,
+    Solution,
+    apply_move_inplace,
+    build_cache,
+)
+from timetabler.solvers import build_context
 
 from .perturbation import RepairPenalty, event_delta
 
@@ -100,6 +113,109 @@ def level1_reinsert(
     )
 
 
+def _blockers_at(
+    problem: Problem,
+    solution: Solution,
+    event_idx: int,
+    placement: Placement,
+    tabu: set[int],
+) -> list[int]:
+    """Return events that would clash with ``event_idx`` at ``placement``."""
+
+    event = problem.events[event_idx]
+    start, room_idx = placement
+    blockers: list[int] = []
+    for other_idx, other in enumerate(problem.events):
+        if other_idx == event_idx or other_idx in tabu:
+            continue
+        other_start, other_room = solution.placements[other_idx]
+        overlap = range(
+            max(start, other_start),
+            min(start + event.duration, other_start + other.duration),
+        )
+        if not overlap:
+            continue
+        if (
+            event.teacher_id == other.teacher_id
+            or room_idx == other_room
+            or set(event.section_ids).intersection(other.section_ids)
+        ):
+            blockers.append(other_idx)
+    return sorted(blockers)
+
+
+def _rank_candidates(
+    problem: Problem,
+    solution: Solution,
+    event_idx: int,
+    baseline_placements: Sequence[Placement],
+    penalty: RepairPenalty,
+    context,
+    limit: int,
+) -> list[Placement]:
+    event = problem.events[event_idx]
+    current = tuple(solution.placements[event_idx])
+    domain = problem.domains[event.event_id]
+    scored: list[tuple[int, float, int, int, Placement]] = []
+    for candidate_index, placement in enumerate(domain):
+        if tuple(placement) == current:
+            continue
+        clashes = clash_count_for(problem, solution, event_idx, placement)
+        visible = event_delta(problem, event_idx, baseline_placements[event_idx], placement)
+        weighted = penalty.lam * visible + float(context.dom_static[event_idx][candidate_index])
+        scored.append(
+            (clashes, weighted, int(placement[0]), int(placement[1]), tuple(placement))
+        )
+    scored.sort()
+    return [item[-1] for item in scored[: max(0, int(limit))]]
+
+
+def _zero_clash_placement(
+    problem: Problem,
+    solution: Solution,
+    event_idx: int,
+    baseline_placements: Sequence[Placement],
+    penalty: RepairPenalty,
+    context,
+) -> Placement | None:
+    event = problem.events[event_idx]
+    current = tuple(solution.placements[event_idx])
+    best: tuple[float, int, int, Placement] | None = None
+    for candidate_index, placement in enumerate(problem.domains[event.event_id]):
+        if tuple(placement) == current:
+            continue
+        if clash_count_for(problem, solution, event_idx, placement) != 0:
+            continue
+        visible = event_delta(problem, event_idx, baseline_placements[event_idx], placement)
+        key = (
+            penalty.lam * visible + float(context.dom_static[event_idx][candidate_index]),
+            int(placement[0]),
+            int(placement[1]),
+            tuple(placement),
+        )
+        if best is None or key < best:
+            best = key
+    return None if best is None else best[-1]
+
+
+def _assert_clean_rollback(problem: Problem, solution: Solution, placements: Sequence[Placement]) -> None:
+    """A failed ejection must leave no placement or cache residue."""
+
+    if list(solution.placements) != list(placements):
+        raise AssertionError("failed ejection changed placements")
+    if solution._cache is None:
+        raise AssertionError("failed ejection cleared the cache")
+    fresh = build_cache(problem, solution)
+    cache = solution._cache
+    if not (
+        (cache.teacher_occ == fresh.teacher_occ).all()
+        and (cache.section_occ == fresh.section_occ).all()
+        and (cache.room_occ == fresh.room_occ).all()
+        and cache.signature == fresh.signature
+    ):
+        raise AssertionError("failed ejection left a stale cache")
+
+
 def level2_eject(
     problem: Problem,
     solution: Solution,
@@ -113,11 +229,130 @@ def level2_eject(
     time_cap_s: float = 2.0,
     start_time: float | None = None,
 ) -> LevelOutcome:
-    """Ejection-chain placeholder filled in by the Level 2 implementation phase."""
+    """Eject at most ``depth`` blocker layers, rolling back every failed attempt.
 
-    del problem, solution, affected, baseline_placements, penalty
-    del depth, candidates, max_blockers, time_cap_s, start_time
-    return LevelOutcome(stats={"seconds": 0.0, "implemented": False})
+    A blocker can often be moved instead of re-optimising the whole
+    neighbourhood, but a failed chain must be invisible: each attempt snapshots
+    placements, the occupancy cache and the perturbation state, and restores all
+    three exactly when it cannot finish.
+    """
+
+    started = perf_counter()
+    deadline = (start_time if start_time is not None else started) + max(0.0, time_cap_s)
+    context = build_context(problem)
+    affected_set = set(int(index) for index in affected)
+    changed: dict[str, tuple[int, str]] = {}
+    stats: dict[str, Any] = {
+        "seconds": 0.0,
+        "attempts": 0,
+        "successes": 0,
+        "candidates_tried": 0,
+        "rollbacks": 0,
+        "timed_out": False,
+    }
+
+    def timed_out() -> bool:
+        if perf_counter() >= deadline:
+            stats["timed_out"] = True
+            return True
+        return False
+
+    def snapshot():
+        cache = (
+            solution._cache.clone()
+            if solution._cache is not None
+            else build_cache(problem, solution)
+        )
+        return list(solution.placements), cache, penalty.snapshot(), dict(changed)
+
+    def restore(snap) -> None:
+        placements, cache, penalty_state, changed_state = snap
+        solution.placements = list(placements)
+        solution._cache = cache.clone()
+        penalty.restore(penalty_state)
+        changed.clear()
+        changed.update(changed_state)
+        _assert_clean_rollback(problem, solution, placements)
+
+    def commit(event_idx: int, placement: Placement) -> None:
+        event = problem.events[event_idx]
+        move = Move("relocate", event.event_id, placement[0], placement[1])
+        apply_move_inplace(problem, solution, move)
+        penalty.apply(problem, solution, move)
+        changed[event.event_id] = (2, "ejected_blocker")
+
+    def eject(event_idx: int, current_depth: int, tabu: set[int]) -> bool:
+        if timed_out():
+            return False
+        ranked = _rank_candidates(
+            problem,
+            solution,
+            event_idx,
+            baseline_placements,
+            penalty,
+            context,
+            int(candidates),
+        )
+        for placement in ranked:
+            stats["candidates_tried"] += 1
+            blockers = _blockers_at(problem, solution, event_idx, placement, tabu)
+            if not blockers:
+                commit(event_idx, placement)
+                return True
+            if current_depth == 0 or len(blockers) > int(max_blockers):
+                continue
+
+            snap = snapshot()
+            commit(event_idx, placement)
+            relocated = True
+            for blocker in blockers:
+                target = _zero_clash_placement(
+                    problem,
+                    solution,
+                    blocker,
+                    baseline_placements,
+                    penalty,
+                    context,
+                )
+                if target is not None:
+                    commit(blocker, target)
+                    continue
+                if current_depth > 1 and eject(
+                    blocker, current_depth - 1, tabu | {event_idx}
+                ):
+                    continue
+                relocated = False
+                break
+            if relocated:
+                return True
+            restore(snap)
+            stats["rollbacks"] += 1
+        return False
+
+    conflict = conflict_events(problem, solution)
+    order = sorted(
+        conflict,
+        key=lambda index: (
+            0 if index in affected_set else 1,
+            problem.events[index].event_id,
+        ),
+    )
+    for index in order:
+        if timed_out():
+            break
+        if index not in set(conflict_events(problem, solution)):
+            continue
+        snap = snapshot()
+        stats["attempts"] += 1
+        if eject(index, int(depth), set()):
+            stats["successes"] += 1
+            conflict = conflict_events(problem, solution)
+        else:
+            restore(snap)
+            stats["rollbacks"] += 1
+
+    stats["seconds"] = perf_counter() - started
+    return LevelOutcome(changed=changed, stats=stats)
 
 
 def level3_search(

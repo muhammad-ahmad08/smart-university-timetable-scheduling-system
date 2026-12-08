@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,7 +18,8 @@ from timetabler.data import (
     Teacher,
     validate_dataset,
 )
-from timetabler.model import Solution, apply_move_inplace, build_problem, verify
+from timetabler.model import Solution, apply_move_inplace, build_cache, build_problem, verify
+from timetabler.repair.levels import level2_eject
 from timetabler.repair import (
     DIFF_COLUMNS,
     RepairPenalty,
@@ -222,6 +224,78 @@ def test_level1_repairs_directly_hit_event_only(tiny_dataset, tiny_problem) -> N
         for change in oracle
     ]
     assert result.to_dict()["status"] == "repaired"
+
+
+def _ejection_scenario(tiny_problem, *, blocker_can_move: bool):
+    room_a = tiny_problem.room_index["R-A"]
+    room_b = tiny_problem.room_index["R-B"]
+    domains = dict(tiny_problem.domains)
+    domains["O-B-S1"] = ((0, room_b), (1, room_a))
+    if not blocker_can_move:
+        domains["O-A-S1"] = ((0, room_a),)
+        domains["O-L-S1"] = ((1, room_a),)
+    domain_sets = tuple(frozenset(domains[event.event_id]) for event in tiny_problem.events)
+    problem = replace(tiny_problem, domains=domains, domain_sets=domain_sets)
+    placements = {
+        "O-A-S1": (0, room_a),
+        "O-B-S1": (0, room_b),
+        "O-L-S1": (1, room_a),
+        "O-L2-S1": (12, tiny_problem.room_index["LAB"]),
+    }
+    solution = Solution([placements[event.event_id] for event in problem.events])
+    baseline = solution.clone()
+    penalty = RepairPenalty(problem, baseline.placements, 20.0, solution.placements)
+    return problem, solution, baseline, penalty
+
+
+def test_level2_moves_one_blocker_and_records_reason(tiny_problem) -> None:
+    problem, solution, baseline, penalty = _ejection_scenario(
+        tiny_problem, blocker_can_move=True
+    )
+    outcome = level2_eject(
+        problem,
+        solution,
+        [problem.event_index["O-B-S1"]],
+        baseline.placements,
+        penalty,
+        depth=2,
+        candidates=10,
+        max_blockers=2,
+        time_cap_s=2.0,
+    )
+    assert outcome.stats["successes"] >= 1
+    assert outcome.changed["O-B-S1"] == (2, "ejected_blocker")
+    assert "O-L-S1" in outcome.changed
+    assert verify(problem, solution).hard_violations == 0
+
+
+def test_level2_failed_ejection_restores_bit_identical_state(tiny_problem) -> None:
+    problem, solution, baseline, penalty = _ejection_scenario(
+        tiny_problem, blocker_can_move=False
+    )
+    before = list(solution.placements)
+    penalty_before = penalty.value()
+    outcome = level2_eject(
+        problem,
+        solution,
+        [problem.event_index["O-B-S1"]],
+        baseline.placements,
+        penalty,
+        depth=2,
+        candidates=10,
+        max_blockers=2,
+        time_cap_s=2.0,
+    )
+    assert outcome.changed == {}
+    assert solution.placements == before
+    assert penalty.value() == pytest.approx(penalty_before)
+    assert solution._cache is not None
+    fresh = build_cache(problem, solution)
+    cache = solution._cache
+    assert (cache.teacher_occ == fresh.teacher_occ).all()
+    assert (cache.section_occ == fresh.section_occ).all()
+    assert (cache.room_occ == fresh.room_occ).all()
+    assert cache.signature == fresh.signature
 
 
 def test_repair_no_op_when_disruption_hits_nothing(tiny_dataset, tiny_problem) -> None:
