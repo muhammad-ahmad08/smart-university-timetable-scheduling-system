@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import csv
+import io
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -15,8 +19,13 @@ from timetabler.data import (
 )
 from timetabler.model import Solution, apply_move_inplace, build_problem, verify
 from timetabler.repair import (
+    DIFF_COLUMNS,
     RepairPenalty,
+    VersionStore,
     apply_disruption,
+    diff_rows,
+    diff_solutions,
+    diff_to_csv,
     event_delta,
     precheck,
     preview_disruption,
@@ -250,6 +259,67 @@ def _neighbourhood_problem(tiny_dataset):
         }
     )
     return build_problem(dataset)
+
+
+def test_diff_solutions_and_csv_columns(tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    changed = baseline.clone()
+    changed.placements[0] = (0, tiny_problem.room_index["R-B"])
+    changed.placements[1] = (7, tiny_problem.room_index["R-B"])  # day change
+
+    changes = diff_solutions(tiny_problem, baseline, tiny_problem, changed)
+    assert [change.event_id for change in changes] == ["O-A-S1", "O-B-S1"]
+    assert changes[0].kind == "room"
+    assert changes[0].delta == 1
+    assert changes[1].kind == "day"
+    assert changes[1].delta == 3
+
+    rows = diff_rows(changes)
+    assert list(rows[0]) == list(DIFF_COLUMNS)
+    parsed = list(csv.DictReader(io.StringIO(diff_to_csv(changes))))
+    assert list(parsed[0]) == list(DIFF_COLUMNS)
+    assert parsed[0]["event_id"] == "O-A-S1"
+    assert parsed[0]["sections"] == "SEC-A"
+    assert parsed[1]["change_kind"] == "day"
+    assert int(parsed[0]["delta"]) == 1
+
+
+def test_version_store_clone_apply_undo_redo_and_no_number_reuse(tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    store = VersionStore(tiny_problem, baseline)
+    assert store.current.version == 0
+    assert store.undo() is None
+    assert store.redo() is None
+
+    new_solution = baseline.clone()
+    new_solution.placements[0] = (0, tiny_problem.room_index["R-B"])
+    disruption = room_closed(tiny_problem.dataset, "R-A", days=["Mon"], periods=[0])
+
+    def result_for(solution):
+        return SimpleNamespace(
+            status="repaired",
+            disruption=disruption,
+            new_problem=tiny_problem,
+            solution=solution,
+            to_dict=lambda: {"status": "repaired"},
+        )
+
+    version = store.apply(result_for(new_solution))
+    assert version.version == 1
+    assert version.parent == 0
+    stored_before = list(store.current.solution.placements)
+    new_solution.placements[0] = (99, 99)  # caller mutation must not leak
+    assert store.current.solution.placements == stored_before
+
+    assert store.undo().version == 0
+    assert len(store.history()) == 2
+    assert store.redo().version == 1
+
+    assert store.undo().version == 0
+    second = store.apply(result_for(baseline.clone()))
+    assert second.version == 2
+    assert second.parent == 0
+    assert [item.version for item in store.history()] == [0, 2]
 
 
 def test_neighbourhoods_share_teacher_section_and_room_type(tiny_dataset) -> None:

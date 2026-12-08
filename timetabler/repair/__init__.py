@@ -20,12 +20,28 @@ from .perturbation import (
     related_neighbourhood,
     unlock_neighbourhood,
 )
+from .versions import (
+    DIFF_COLUMNS,
+    EventChange,
+    TimetableVersion,
+    VersionStore,
+    diff_rows,
+    diff_solutions,
+    diff_to_csv,
+)
 
 __all__ = [
+    "DIFF_COLUMNS",
     "Disruption",
     "DisruptionPreview",
+    "EventChange",
     "RepairPenalty",
+    "TimetableVersion",
+    "VersionStore",
     "apply_disruption",
+    "diff_rows",
+    "diff_solutions",
+    "diff_to_csv",
     "event_delta",
     "precheck",
     "preview_disruption",
