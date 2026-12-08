@@ -11,6 +11,7 @@ from timetabler.data import (
     generate_base_dataset,
     load_dataset,
     scale_dataset,
+    validate_dataset,
 )
 from timetabler.data.generator import main
 from timetabler.data.schemas import TimetableConfig
@@ -226,6 +227,23 @@ def test_generator_and_scaler_pass_validation(tmp_path: Path) -> None:
         export_dataset(dataset, out_again)
         for csv_path in sorted(out.glob("*.csv")):
             assert csv_path.read_bytes() == (out_again / csv_path.name).read_bytes()
+
+
+def test_validate_dataset_runs_feasibility_checks_in_memory() -> None:
+    dataset, report = load_dataset("data/base")
+    assert dataset is not None, report
+    assert validate_dataset(dataset).error_count == 0
+
+    teacher_id = sorted(dataset.teachers)[0]
+    availability = dict(dataset.availability)
+    for slot in range(dataset.config.total_slots):
+        availability[(teacher_id, slot)] = "blocked"
+    blocked = dataset.model_copy(update={"availability": availability})
+    blocked_report = validate_dataset(blocked)
+    assert any(
+        issue.code == "E_TEACHER_OVERLOAD" and issue.entity_id == teacher_id
+        for issue in blocked_report.issues
+    )
 
 
 def test_same_seed_produces_identical_exports(tmp_path: Path) -> None:

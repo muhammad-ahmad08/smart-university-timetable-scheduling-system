@@ -16,7 +16,7 @@ from .exporter import (
     render_data_description,
     write_data_description,
 )
-from .loader import load_dataset
+from .loader import load_dataset, validate_dataset
 from .schemas import (
     AvailabilityStatus,
     Course,
@@ -55,6 +55,7 @@ __all__ = [
     "load_dataset",
     "render_data_description",
     "scale_dataset",
+    "validate_dataset",
     "write_data_description",
 ]
 

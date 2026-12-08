@@ -1691,3 +1691,28 @@ def load_dataset(source: str | Path) -> tuple[Dataset | None, ValidationReport]:
         return None, ValidationReport.from_issues(issues, stats)
 
     return dataset, report
+
+
+def validate_dataset(dataset: Dataset) -> ValidationReport:
+    """Run Spec 1's feasibility pre-checks on an in-memory dataset.
+
+    Repair rebuilds a ``Dataset`` after a disruption and must know immediately
+    whether any timetable can still exist.  Reusing the exact Pass 3 helper
+    keeps that answer identical to the loader's and avoids a second, drifting
+    feasibility implementation.
+    """
+
+    issues: list[ValidationIssue] = []
+    stats = _run_feasibility_checks(
+        config=dataset.config,
+        courses=dataset.courses,
+        sections=dataset.sections,
+        teachers=dataset.teachers,
+        rooms=dataset.rooms,
+        offerings=dataset.offerings,
+        offering_rows={},
+        course_rows={},
+        availability=dataset.availability,
+        issues=issues,
+    )
+    return ValidationReport.from_issues(issues, stats)
