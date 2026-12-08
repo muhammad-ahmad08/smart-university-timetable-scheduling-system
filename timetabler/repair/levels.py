@@ -12,6 +12,7 @@ from timetabler.constraints import (
     conflict_events,
     current_cost,
     delta_total,
+    evaluate,
 )
 from timetabler.model import (
     Move,
@@ -20,6 +21,7 @@ from timetabler.model import (
     Solution,
     apply_move_inplace,
     build_cache,
+    undo_move,
 )
 from timetabler.solvers import (
     SA_DEFAULT_PARAMS,
@@ -244,6 +246,11 @@ def level2_eject(
 
     started = perf_counter()
     deadline = (start_time if start_time is not None else started) + max(0.0, time_cap_s)
+    initial_full = 0
+    if solution._cache is None:
+        # delta_total needs a complete cached breakdown, not just occupancy.
+        evaluate(problem, solution)
+        initial_full = 1
     context = build_context(problem)
     affected_set = set(int(index) for index in affected)
     changed: dict[str, tuple[int, str]] = {}
@@ -262,27 +269,32 @@ def level2_eject(
             return True
         return False
 
+    undo_tokens: list[Any] = []
+
     def snapshot():
-        cache = (
-            solution._cache.clone()
-            if solution._cache is not None
-            else build_cache(problem, solution)
+        return (
+            len(undo_tokens),
+            penalty.snapshot(),
+            dict(changed),
+            list(solution.placements),
         )
-        return list(solution.placements), cache, penalty.snapshot(), dict(changed)
 
     def restore(snap) -> None:
-        placements, cache, penalty_state, changed_state = snap
-        solution.placements = list(placements)
-        solution._cache = cache.clone()
+        depth, penalty_state, changed_state, expected = snap
+        # The undo tokens are the primary rollback mechanism; the penalty and
+        # change annotations are restored alongside them because they are not
+        # part of Solution's cached state.
+        while len(undo_tokens) > depth:
+            undo_move(problem, solution, undo_tokens.pop())
         penalty.restore(penalty_state)
         changed.clear()
         changed.update(changed_state)
-        _assert_clean_rollback(problem, solution, placements)
+        _assert_clean_rollback(problem, solution, expected)
 
     def commit(event_idx: int, placement: Placement) -> None:
         event = problem.events[event_idx]
         move = Move("relocate", event.event_id, placement[0], placement[1])
-        apply_move_inplace(problem, solution, move)
+        undo_tokens.append(apply_move_inplace(problem, solution, move))
         penalty.apply(problem, solution, move)
         changed[event.event_id] = (2, "ejected_blocker")
 
@@ -357,7 +369,11 @@ def level2_eject(
             stats["rollbacks"] += 1
 
     stats["seconds"] = perf_counter() - started
-    return LevelOutcome(changed=changed, stats=stats)
+    return LevelOutcome(
+        changed=changed,
+        stats=stats,
+        full_evaluations=initial_full,
+    )
 
 
 def level3_search(

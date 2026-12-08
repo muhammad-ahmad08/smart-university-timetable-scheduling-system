@@ -49,6 +49,26 @@ def test_no_forbidden_solver_imports() -> None:
     assert not violations, "forbidden solver imports found:\n" + "\n".join(violations)
 
 
+def test_repair_uses_only_public_package_apis() -> None:
+    """Repair must not deep-import model/constraints/solvers/data internals."""
+
+    prefixes = (
+        "timetabler.model.",
+        "timetabler.constraints.",
+        "timetabler.solvers.",
+        "timetabler.data.",
+    )
+    violations: list[str] = []
+    for path in sorted((PACKAGE_ROOT / "repair").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if node.module.startswith(prefixes):
+                violations.append(f"{path}:{node.lineno} deep-imports {node.module}")
+    assert not violations, "repair deep imports found:\n" + "\n".join(violations)
+
+
 def test_solvers_use_only_public_model_and_constraint_apis() -> None:
     """Solvers must import through ``timetabler.model`` / ``timetabler.constraints``."""
 

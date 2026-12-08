@@ -586,3 +586,73 @@ soft cost 7.659, below the GA reference 11.07.
 
 The full repository suite, including both slow base integration tests, passed
 **101 tests** after the final `max_evaluations=75000` default was set.
+
+---
+
+## 11. Spec 5 — Dynamic re-scheduling (repair, versions and diff)
+
+### 11.1 Decisions C1–C9
+
+| # | Decision | Implemented default | Why / how to change |
+| :--- | :--- | :--- | :--- |
+| C1 | Repair signature | `repair(problem, solution, disruption, params=None, seed=0)` | PRD omits the problem and seed; both are needed to name events/domains and to make Level 3 reproducible. |
+| C2 | Perturbation baseline | Original placements; directly hit events get a provisional legal placement only to keep the cache valid. | Keeps `δ(e)` meaningful and prevents an illegal baseline placement from corrupting cache-based deltas. |
+| C3 | Level 1 | Exhaustive over the new domain, keyed by `d_total + lambda*delta`, tie `(delta, start, room)`. | A domain is small and a delta is cheap; exhaustive search subsumes the PRD "cheap alternative first" pass. |
+| C4 | Level 2 | Depth 2, top 10 candidates, at most 2 blockers, exact rollback. | Bounds branching while allowing one blocker (and one nested blocker) to move. |
+| C5 | Level 3 | Shared SA, `A ∪ unlock_neighbourhood`, capped at 80 neighbours, 2,500 evaluations / 2 s. | Reuses Spec 4's move and acceptance logic; the penalty hook keeps the search minimal-change. |
+| C6 | Report neighbourhood | `A` plus events sharing a teacher/section within ±1 day. | Including room type in the report metric would make the "about 10% moved" target meaningless. |
+| C7 | Impossible detection | Spec 1 pre-check, then `EmptyDomainError`. | Returns actionable explanations without running a solver. |
+| C8 | Soft-cost delta | Old and new problems each use their own static normalisers. | `delta_soft` is the honest planner-facing number; E9 compares repair/full-resolve on the same new problem. |
+| C9 | Versions/diff location | `timetabler/repair/versions.py`, GUI-free. | Spec 6 only displays snapshots and CSV rows. |
+
+**Provisional delta scale.** `event_delta` currently uses room-only = 1, same-day slot change = 2, day change = 3, plus `sections - 1` for shared events. This is the PRD assumption and remains **provisional pending the advisor meeting**; the scale lives only in `timetabler/repair/perturbation.py` so it can be changed in one place.
+
+### 11.2 Implementation notes and explicit deviations
+
+| Item | Reason / evidence |
+| :--- | :--- |
+| Level 2 rollback uses `undo_move` tokens as the primary mechanism, plus a penalty snapshot and a changed-reason snapshot. | Each tentative move appends its exact undo token; a failed attempt pops every token back to the transaction depth. The test also rebuilds the cache with `build_cache` and compares occupancy tables/signature after the failure. |
+| A Level 2 attempt that starts with an unevaluated solution calls `evaluate` once. | `delta_total` requires a cached breakdown, not only occupancy; this preserves exact rollback and keeps the full-evaluation count honest. |
+| Version numbers are monotonic and never reused after an undo + new apply truncates the redo tail. | `VersionStore` keeps a private `_next_version`; history labels make the truncation visible. Tests assert `[0, 2]` after undo → apply immediately after `v1`. |
+| `diff_solutions` emits deterministic default `level=1, reason="directly_hit"` metadata; `repair` overlays the achieved level/reason with `dataclasses.replace`. | Keeps the independent diff usable as a structural oracle while the result still reports `ejected_blocker` / `neighbourhood_reopt` correctly. |
+| `EventChange` was extended additively with `course_id`, `teacher_id` and `sections`. | Required by the fixed CSV columns; defaults keep the oracle constructor backwards-compatible. |
+| `apply_disruption` copies `availability` and `rooms` dictionaries before updating them. | The input dataset and the old `Problem` are never mutated; purity tests compare the original objects. |
+| Level 3 warning is emitted only when an event outside `A` actually moves. | Matches the Spec wording "Level 3 used: k events outside the directly affected set moved". |
+| Full re-solve's result has `level_reached=0` while its `changes` carry fallback `level=3` / `neighbourhood_reopt` metadata. | `EventChange.level` is defined as 1–3; `level_reached=0` is the Spec 5 marker that the change came from a whole-problem solve, not a repair tier. |
+| `random_disruption` rejects no-op draws with the GUI preview and redraws. | Keeps the E9 denominator meaningful; the deterministic-rng test covers 200 draws and both kinds/all scopes. |
+
+### 11.3 Profiling report
+
+Environment: base dataset (255 events), one feasible baseline from the Spec 2 witness (3.67 s), seeded `20261208`. 20 repairs, alternating teacher-removal and room-closure, scope `day` except every fifth scenario `slots` (2–3 periods). Full re-solve comparison used SA with `max_evaluations=5000`, `time_budget_s=15` (reduced whole-problem budget), warm and cold, first five scenarios.
+
+**Repair aggregate (teacher / room / overall):**
+
+| Group | n | Success | Moved median / mean | Median moved fraction | Median `delta_soft` | Runtime median / mean | Level distribution |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Teacher | 10 | 10 / 10 | 2.0 / 2.60 | 0.131 | -0.100 | 0.429 / 0.529 s | L1=6, L2=4 |
+| Room | 10 | 10 / 10 | 2.0 / 3.40 | 0.111 | -0.113 | 0.422 / 0.525 s | L1=9, L2=1 |
+| Overall | 20 | 20 / 20 | 2.0 / 3.00 | 0.118 | -0.104 | 0.422 / 0.527 s | L1=15, L2=5 |
+
+No scenario needed Level 3 in this draw. The median moved fraction was 0.118, slightly above the PRD's rough "about 10%" target; room closures are reported separately because they are the harder case.
+
+**Repair vs full re-solve (first 5; reduced SA budget 5,000 evaluations / 15 s):**
+
+| idx | kind | repair moved | warm moved | cold moved | repair `delta_soft` | warm `delta_soft` | cold `delta_soft` | repair s | warm s | cold s |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | teacher day | 1 | 63 | 251 | -0.021 | -1.339 | -4.039 | 0.418 | 4.727 | 5.148 |
+| 1 | room day | 6 | 68 | 251 | -0.214 | -2.011 | -3.768 | 0.403 | 4.753 | 5.053 |
+| 2 | teacher day | 2 | 86 | 254 | -0.190 | -1.899 | -3.499 | 0.397 | 4.902 | 5.377 |
+| 3 | room day | 1 | 73 | 253 | -0.003 | -2.115 | -3.808 | 0.422 | 4.820 | 5.304 |
+| 4 | teacher slots | 1 | 76 | 250 | +0.135 | -2.825 | -3.274 | 0.398 | 4.777 | 5.419 |
+
+All five warm/cold solves reached HV 0. Full re-solve improves soft cost much more but moves 63–254 events instead of 1–6, which is the intended trade-off. The raw script output is reproducible with:
+
+```bash
+python scripts/profile_repair.py
+```
+
+**Phase 4 Level-1-only checkpoint (before Levels 2–3):** 20 scenarios, 10 teacher-day and 10 room-day. Teacher: 8/10 reached HV 0, median moved 2.0, median runtime 0.455 s. Room: 7/10 reached HV 0, median moved 5.0, median runtime 0.492 s. Overall 15/20. The final 20/20 aggregate above is after Levels 2–3 were added.
+
+### 11.4 Spec 5 test coverage snapshot
+
+After the final implementation the fast repair suite (`tests/test_repair.py`) passes **32 tests**, including one `@slow` 20-scenario base test. Static guards cover forbidden solver imports, repair public-package imports, and unseeded global randomness in `timetabler/repair/`. The full repository suite, including the slow Spec 4/5 base tests, passed **142 tests in 253.63 s** (`142 passed in 253.63s (0:04:13)`) at the final gate.

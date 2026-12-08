@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import statistics
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ from timetabler.data import (
     validate_dataset,
 )
 from timetabler.model import Solution, apply_move_inplace, build_cache, build_problem, verify
-from timetabler.repair.levels import level2_eject, level3_search
+from timetabler.repair.levels import LevelOutcome, level2_eject, level3_search
 from timetabler.repair import (
     DEFAULT_PARAMS,
     DIFF_COLUMNS,
@@ -336,6 +337,62 @@ def test_level3_unlocks_neighbour_but_never_locked_events(tiny_problem) -> None:
     assert solution.placements[3] == (12, lab)
 
 
+def test_repair_level3_warning_when_a_neighbour_moves(
+    tiny_dataset, tiny_problem, monkeypatch
+) -> None:
+    import importlib
+
+    repair_module = importlib.import_module("timetabler.repair.repair")
+
+    baseline = _valid_solution(tiny_problem)
+    room_a = tiny_problem.room_index["R-A"]
+    room_b = tiny_problem.room_index["R-B"]
+    lab = tiny_problem.room_index["LAB"]
+    clashing = Solution([(1, room_a), (1, room_b), (6, lab), (12, lab)])
+
+    def no_op(*args, **kwargs):
+        del args, kwargs
+        return LevelOutcome()
+
+    real_build_problem = repair_module.build_problem
+
+    def restricted_build(dataset, hard_rules=()):
+        problem = real_build_problem(dataset, hard_rules=hard_rules)
+        domains = dict(problem.domains)
+        domains["O-A-S1"] = ((1, room_a),)
+        domain_sets = tuple(
+            frozenset(domains[event.event_id]) for event in problem.events
+        )
+        return replace(problem, domains=domains, domain_sets=domain_sets)
+
+    monkeypatch.setattr(repair_module, "level1_reinsert", no_op)
+    monkeypatch.setattr(repair_module, "level2_eject", no_op)
+    monkeypatch.setattr(repair_module, "build_problem", restricted_build)
+    monkeypatch.setattr(
+        repair_module, "_provisional_solution", lambda *args, **kwargs: clashing.clone()
+    )
+    result = repair(
+        tiny_problem,
+        baseline,
+        room_closed(tiny_dataset, "R-A", days=["Mon"], periods=[0]),
+        params={
+            "max_level": 3,
+            "level3_max_evaluations": 2500,
+            "level3_time_cap_s": 2.0,
+        },
+        seed=0,
+    )
+    assert result.status == "repaired"
+    assert result.level_reached == 3
+    assert result.warnings
+    assert result.warnings[0].startswith("Level 3 used:")
+    assert any(
+        change.reason == "neighbourhood_reopt" for change in result.changes
+    )
+    assert result.solution.placements[2] == (6, lab)
+    assert result.solution.placements[3] == (12, lab)
+
+
 def test_repair_no_op_when_disruption_hits_nothing(tiny_dataset, tiny_problem) -> None:
     baseline = _valid_solution(tiny_problem)
     disruption = room_closed(tiny_dataset, "R-B", days=["Mon"], periods=[0])
@@ -516,6 +573,141 @@ def _neighbourhood_problem(tiny_dataset):
     return build_problem(dataset)
 
 
+def test_level1_prefers_room_only_when_soft_cost_is_equal(tiny_dataset) -> None:
+    rooms = dict(tiny_dataset.rooms)
+    rooms["R-B"] = rooms["R-B"].model_copy(update={"capacity": 30})
+    dataset = tiny_dataset.model_copy(update={"rooms": rooms})
+    problem = build_problem(dataset)
+    baseline = Solution(
+        [
+            (0, problem.room_index["R-A"]),
+            (1, problem.room_index["R-B"]),
+            (6, problem.room_index["LAB"]),
+            (12, problem.room_index["LAB"]),
+        ]
+    )
+    result = repair(
+        problem,
+        baseline,
+        room_closed(dataset, "R-A", days=["Mon"], periods=[0]),
+        params={"max_level": 1},
+    )
+    assert result.status == "repaired"
+    assert len(result.changes) == 1
+    change = result.changes[0]
+    assert change.kind == "room"
+    assert change.delta == 1
+    assert change.new[0] == change.old[0]
+
+
+def test_random_base_repairs_are_byte_exact_and_never_worse_than_levels(
+    base_problem, near_feasible_solution
+) -> None:
+    baseline = near_feasible_solution.clone()
+    rng = np.random.default_rng(8080)
+    kinds = ("teacher_unavailable", "room_closed", "teacher_unavailable")
+    for index, kind in enumerate(kinds):
+        disruption = random_disruption(
+            base_problem, baseline, rng, kind=kind, scope="day"
+        )
+        result = repair(
+            base_problem,
+            baseline,
+            disruption,
+            params={"max_level": 3, "level3_max_evaluations": 800},
+            seed=index,
+        )
+        assert result.status in {"repaired", "partial"}
+        assert result.solution is not None
+        changed_ids = {change.event_id for change in result.changes}
+        for event_index, event in enumerate(base_problem.events):
+            if event.event_id not in changed_ids:
+                assert (
+                    result.solution.placements[event_index]
+                    == baseline.placements[event_index]
+                )
+        oracle = diff_solutions(
+            base_problem, baseline, result.new_problem, result.solution
+        )
+        assert [
+            (change.event_id, change.old, change.new, change.kind, change.delta)
+            for change in result.changes
+        ] == [
+            (change.event_id, change.old, change.new, change.kind, change.delta)
+            for change in oracle
+        ]
+        allowed = set(result.affected_events)
+        allowed.update(
+            change.event_id
+            for change in result.changes
+            if change.reason == "ejected_blocker"
+        )
+        if result.level_reached == 3:
+            affected = [
+                base_problem.event_index[event_id]
+                for event_id in result.affected_events
+            ]
+            unlocked = unlock_neighbourhood(
+                base_problem,
+                baseline,
+                affected,
+                days=int(result.params["neighbourhood_days"]),
+                cap=int(result.params["neighbourhood_cap"]),
+            )
+            allowed.update(
+                base_problem.events[event_index].event_id
+                for event_index in unlocked
+            )
+        assert changed_ids <= allowed
+        if result.cost_after is not None:
+            final_key = (
+                result.cost_after.hard_violations,
+                result.repair_cost,
+            )
+            for level_stats in result.stats.get("levels", {}).values():
+                assert final_key <= (
+                    int(level_stats["hv_after"]),
+                    float(level_stats["repair_cost_after"]),
+                )
+
+
+def test_impossible_on_room_closure_with_empty_domains() -> None:
+    dataset, problem, solution, _ = _one_room_partial_case()
+    baseline_before = list(solution.placements)
+    result = repair(
+        problem,
+        solution,
+        room_closed(dataset, "R1", whole_week=True),
+        params={"max_level": 3},
+    )
+    assert result.status == "impossible"
+    assert result.new_problem is None
+    assert result.solution is None
+    assert result.full_evaluations == 0
+    assert result.unplaceable
+    assert any(item.explanation is not None for item in result.unplaceable)
+    assert solution.placements == baseline_before
+
+
+def test_repair_is_deterministic_including_level3() -> None:
+    dataset, problem, solution, disruption = _one_room_partial_case()
+    params = {
+        "max_level": 3,
+        "level3_max_evaluations": 500,
+        "level3_time_cap_s": 2.0,
+    }
+    first = repair(problem, solution, disruption, params=params, seed=7)
+    second = repair(problem, solution, disruption, params=params, seed=7)
+    assert first.status == second.status == "partial"
+    assert first.deterministic is True and second.deterministic is True
+    assert first.solution.placements == second.solution.placements
+    assert first.changes == second.changes
+    assert first.level_reached == second.level_reached
+    assert first.perturbation == second.perturbation
+    assert first.cost_after.total == second.cost_after.total
+    assert first.delta_soft == second.delta_soft
+
+
 def test_random_disruption_is_deterministic_non_empty_and_covers_scopes(
     tiny_problem,
 ) -> None:
@@ -663,3 +855,70 @@ def test_neighbourhoods_share_teacher_section_and_room_type(tiny_dataset) -> Non
     assert "O-C-S1" in unlocked_ids  # room type only
     assert not set(unlocked) & set(affected)
     assert len(unlock_neighbourhood(problem, solution, affected, days=1, cap=1)) == 1
+
+
+@pytest.mark.slow
+def test_twenty_random_base_scenarios_report_and_verify(
+    base_problem, near_feasible_solution
+) -> None:
+    baseline = near_feasible_solution.clone()
+    rng = np.random.default_rng(20261208)
+    rows = []
+    for index in range(20):
+        kind = "teacher_unavailable" if index % 2 == 0 else "room_closed"
+        scope = "slots" if index % 5 == 4 else "day"
+        disruption = random_disruption(
+            base_problem, baseline, rng, kind=kind, scope=scope
+        )
+        result = repair(base_problem, baseline, disruption, seed=index)
+        rows.append(
+            {
+                "kind": kind,
+                "status": result.status,
+                "moved": result.moved_count,
+                "fraction": result.moved_fraction,
+                "delta_soft": result.delta_soft,
+                "runtime": result.runtime_s,
+                "level": result.level_reached,
+            }
+        )
+        if result.status == "repaired":
+            assert result.verification is not None
+            assert result.verification.hard_violations == 0
+            assert result.feasible
+        if result.status == "partial":
+            assert result.unplaceable
+            assert result.suggested_action == "full_resolve"
+        assert result.solution is not None
+        changed_ids = {change.event_id for change in result.changes}
+        for event_index, event in enumerate(base_problem.events):
+            if event.event_id not in changed_ids:
+                assert (
+                    result.solution.placements[event_index]
+                    == baseline.placements[event_index]
+                )
+        oracle = diff_solutions(
+            base_problem, baseline, result.new_problem, result.solution
+        )
+        assert [
+            (change.event_id, change.old, change.new, change.delta)
+            for change in result.changes
+        ] == [
+            (change.event_id, change.old, change.new, change.delta)
+            for change in oracle
+        ]
+
+    repaired = sum(row["status"] == "repaired" for row in rows)
+    levels = {level: sum(row["level"] == level for row in rows) for level in (0, 1, 2, 3)}
+    summary = {
+        "success": f"{repaired}/{len(rows)}",
+        "median_moved": statistics.median(row["moved"] for row in rows),
+        "median_fraction": statistics.median(row["fraction"] for row in rows),
+        "median_delta_soft": statistics.median(
+            row["delta_soft"] for row in rows if row["delta_soft"] is not None
+        ),
+        "median_runtime_s": statistics.median(row["runtime"] for row in rows),
+        "levels": levels,
+    }
+    print("repair 20-scenario summary:", summary)
+    assert statistics.median(row["runtime"] for row in rows) < 10.0

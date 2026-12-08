@@ -522,3 +522,70 @@ deviations are in `docs/decisions.md` §10.
 
 Verification after the final default: the full repository suite, including
 both slow integration tests, is the final release gate.
+
+### 8.6 Spec 5 — repair, versions and diff implementation snapshot
+
+Implemented under `timetabler/repair/`:
+
+| File | Responsibility |
+| :--- | :--- |
+| `disruption.py` | `Disruption`, teacher/room constructors, pure `apply_disruption`, `preview_disruption`, `precheck`. |
+| `perturbation.py` | `event_delta`, incremental `RepairPenalty` (`PenaltyTerm`), `related_neighbourhood`, `unlock_neighbourhood`. |
+| `levels.py` | Level 1 exhaustive reinsertion, Level 2 ejection with `undo_move` rollback, Level 3 restricted SA with the penalty hook. |
+| `repair.py` | `repair`, `resolve_repair_params`, `full_resolve`, `RepairResult`, `UnplaceableEvent`, shared finalisation. |
+| `scenarios.py` | Seeded `random_disruption` that redraws no-ops. |
+| `versions.py` | Immutable `TimetableVersion`, `VersionStore`, independent `diff_solutions`, CSV rows/export. |
+| `scripts/profile_repair.py` | Manual 20-scenario repair and reduced-budget repair-vs-full-resolve report. |
+| `tests/test_repair.py` | Fast Spec 5 suite plus one `@slow` 20-scenario base test. |
+
+Public API (Spec 6/7 import these; do not redefine them):
+
+```python
+from timetabler.repair import (
+    DEFAULT_PARAMS, repair, resolve_repair_params, full_resolve,
+    RepairResult, UnplaceableEvent,
+    Disruption, teacher_unavailable, room_closed,
+    apply_disruption, preview_disruption, precheck,
+    RepairPenalty, event_delta, related_neighbourhood,
+    unlock_neighbourhood, random_disruption,
+    VersionStore, TimetableVersion, EventChange,
+    diff_solutions, diff_rows, diff_to_csv, DIFF_COLUMNS,
+)
+
+result = repair(problem, solution, disruption, params=None, seed=0)
+```
+
+**Frozen additions from earlier specs.** `timetabler.constraints.move_effects`
+returns the exact `(event_idx, new_placement)` effects of any legal move.
+`EmptyDomainError` exposes `.events` and `.explanations`.
+`timetabler.data.validate_dataset(dataset)` is the in-memory Pass 3 entry point.
+`timetabler.solvers.PenaltyTerm` and
+`sa.solve_from(..., penalty=..., initial_solution=..., movable_events=...)`
+add the optional penalty hook without changing `penalty=None` behaviour; the
+bit-for-bit regression fixture is `tests/fixtures/sa_penalty_none_baseline.json`.
+
+**Decisions C1–C9** are recorded in `docs/decisions.md` §11. In brief: repair
+takes `problem` and `seed`; perturbation is measured against the original
+placements while directly hit events get provisional legal placements; Level 1
+is exhaustive; Level 2 has depth 2/candidate 10/blocker 2 with exact rollback;
+Level 3 reuses SA over `A ∪ unlock_neighbourhood`; the report neighbourhood
+excludes room type; impossible detection is pre-check then `EmptyDomainError`;
+soft-cost deltas use each problem's own normalisers; versions/diff are GUI-free.
+
+**Provisional assumption.** The `δ` scale (room 1, same-day slot 2, day 3) is
+still pending the advisor meeting and is isolated in
+`timetabler/repair/perturbation.py`.
+
+**Measured profile.** On base, 20 seeded repairs (10 teacher/10 room) were
+20/20 feasible; median moved events 2.0, median moved fraction 0.118, median
+runtime 0.422 s; levels were L1=15, L2=5. Reduced-budget SA full re-solves
+(5,000 evaluations, 15 s) reached HV 0 but moved 63–254 events versus 1–6 for
+repair. Phase 4's Level-1-only checkpoint was 15/20 HV 0 (teacher 8/10, room
+7/10). Full tables are in `docs/decisions.md` §11.3.
+
+**Static guards.** `tests/test_no_global_random.py` now includes
+`timetabler/repair/`; `tests/test_no_forbidden_imports.py` checks that repair
+imports model/constraints/solvers/data only through their package exports.
+**Handoff:** Spec 6 displays `result` fields, `changes`, `diff_to_csv`, the
+preview and `VersionStore`; Spec 7 uses `random_disruption`, `full_resolve` and
+`stats["levels"]` for E9 and `max_level` ablation.

@@ -7,7 +7,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RANDOM_MODULES = (ROOT / "timetabler/model", ROOT / "timetabler/constraints", ROOT / "timetabler/solvers")
+RANDOM_MODULES = (
+    ROOT / "timetabler/model",
+    ROOT / "timetabler/constraints",
+    ROOT / "timetabler/solvers",
+    ROOT / "timetabler/repair",
+)
 ALLOWED_RANDOM_CALLS = {"Random", "default_rng", "Generator", "SeedSequence"}
 
 

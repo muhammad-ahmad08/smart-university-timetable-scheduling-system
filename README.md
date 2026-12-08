@@ -3,10 +3,11 @@
 Assignment 3 (Complex Computing Problem) — automated university timetable
 scheduling with a Genetic Algorithm and Simulated Annealing.
 
-The repository implements **Specs 1–4**:
+The repository implements **Specs 1–5**:
 deterministic event expansion, legal domains, solution/move primitives,
-constraint evaluation, independent verification, and comparable Genetic
-Algorithm (GA) and Simulated Annealing (SA) solvers using shared infrastructure.
+constraint evaluation, independent verification, comparable Genetic Algorithm
+(GA) and Simulated Annealing (SA) solvers using shared infrastructure, and a
+minimal-perturbation repair engine with versions and diff export.
 
 ## Setup
 
@@ -72,6 +73,10 @@ The tests cover:
 - Spec 4 temperature schedules/calibration, move selection, exact budgets,
   reheating/stagnation, warm starts/locked events, determinism and SA result
   verification.
+- Spec 5 disruption construction/preview/purity, incremental perturbation and
+  neighbourhoods, Levels 1–3 and rollback, fail-safe partial/impossible results,
+  byte-for-byte unchanged-event checks, versions/diff/CSV, random scenarios and
+  full-resolve baselines.
 
 The 60-second base integration test is marked `slow`:
 
@@ -236,3 +241,58 @@ parallel seed sweep checks feasibility/quality. With the measured data in
 `docs/decisions.md`, B7 is `max_evaluations=75000`. SA reports counted delta
 evaluations separately from throughput because one SA delta is much cheaper
 than one GA full evaluation; equal wall-clock is the headline comparison.
+
+## Repair a disrupted timetable (Spec 5)
+
+Repair is GUI-free and reuses the same `Problem`, evaluator, moves and
+verifier as GA and SA. It tries Level 1 local reinsertion, then Level 2 ejection,
+then bounded Level 3 SA, returning the best state seen:
+
+```python
+from timetabler.repair import (
+    VersionStore,
+    diff_to_csv,
+    repair,
+    room_closed,
+    teacher_unavailable,
+)
+
+disruption = teacher_unavailable(dataset, "Faculty 07", days=["Tue"])
+result = repair(problem, solution, disruption, seed=0)
+
+print(result.status, result.level_reached)   # repaired / partial / impossible / no_op
+print(result.moved_count, result.perturbation, result.delta_soft)
+print(diff_to_csv(result.changes))
+
+store = VersionStore(problem, solution)
+store.apply(result)                           # repaired/no_op only
+store.undo()
+store.redo()
+```
+
+Key result fields and guarantees:
+
+- `changes` is an exact `diff_solutions` diff vs the baseline, with
+  `level`/`reason` overlaid by the repair path.
+- Every event not in `changes` keeps its baseline placement byte-for-byte.
+- `repair_cost = cost_after.total + lambda_perturbation * perturbation`.
+- `status="impossible"` returns pre-check issues or empty-domain explanations
+  without running a solver; `status="partial"` returns the best state,
+  `unplaceable` reasons and `suggested_action="full_resolve"`.
+- `deterministic` is false only when a wall-clock cap decided something.
+
+`full_resolve(problem, baseline, disruption, algorithm="sa", warm_start=True)`
+is the E9 baseline. `random_disruption(problem, solution, rng, ...)` draws
+seeded, non-empty teacher/room disruptions. `apply_disruption` is pure, and
+`VersionStore` keeps immutable snapshots with monotonic version numbers.
+
+Repair profiling (not a pytest test):
+
+```bash
+python scripts/profile_repair.py
+```
+
+The measured 10 teacher-day + 10 room-day results and the reduced-budget
+repair-vs-full-resolve comparison are in `docs/decisions.md` §11. The fast
+suite includes Level 1–3, rollback, result arithmetic, byte-for-byte and
+determinism tests; the 20-scenario base run is marked `slow`.

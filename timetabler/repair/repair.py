@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from time import perf_counter
@@ -13,7 +12,6 @@ from timetabler.data import Dataset, ValidationIssue
 from timetabler.model import (
     DomainExplanation,
     EmptyDomainError,
-    Move,
     Placement,
     Problem,
     Solution,
