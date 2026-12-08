@@ -20,6 +20,13 @@ from .perturbation import (
     related_neighbourhood,
     unlock_neighbourhood,
 )
+from .repair import (
+    DEFAULT_PARAMS,
+    RepairResult,
+    UnplaceableEvent,
+    repair,
+    resolve_repair_params,
+)
 from .versions import (
     DIFF_COLUMNS,
     EventChange,
@@ -31,12 +38,15 @@ from .versions import (
 )
 
 __all__ = [
+    "DEFAULT_PARAMS",
     "DIFF_COLUMNS",
     "Disruption",
     "DisruptionPreview",
     "EventChange",
     "RepairPenalty",
+    "RepairResult",
     "TimetableVersion",
+    "UnplaceableEvent",
     "VersionStore",
     "apply_disruption",
     "diff_rows",
@@ -46,6 +56,8 @@ __all__ = [
     "precheck",
     "preview_disruption",
     "related_neighbourhood",
+    "repair",
+    "resolve_repair_params",
     "room_closed",
     "teacher_unavailable",
     "unlock_neighbourhood",

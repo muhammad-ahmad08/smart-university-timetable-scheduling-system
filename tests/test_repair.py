@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from timetabler.constraints import sample_legal_move
+from timetabler.constraints import evaluate, sample_legal_move
 from timetabler.data import (
     Course,
     Offering,
@@ -30,6 +30,8 @@ from timetabler.repair import (
     precheck,
     preview_disruption,
     related_neighbourhood,
+    repair,
+    resolve_repair_params,
     room_closed,
     teacher_unavailable,
     unlock_neighbourhood,
@@ -178,6 +180,83 @@ def test_precheck_reports_new_teacher_overload(tiny_dataset) -> None:
         for issue in issues
     )
     assert validate_dataset(tiny_dataset).error_count == 0
+
+
+def test_level1_repairs_directly_hit_event_only(tiny_dataset, tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    disruption = teacher_unavailable(tiny_dataset, "T-A", days=["Mon"], periods=[0])
+    result = repair(
+        tiny_problem,
+        baseline,
+        disruption,
+        params={"max_level": 1},
+        seed=0,
+    )
+    assert result.status == "repaired"
+    assert result.level_reached == 1
+    assert result.feasible
+    assert result.verification is not None and result.verification.hard_violations == 0
+    assert result.affected_events == ("O-A-S1",)
+    assert [change.event_id for change in result.changes] == ["O-A-S1"]
+    assert result.changes[0].level == 1
+    assert result.changes[0].reason == "directly_hit"
+    assert result.moved_count == 1
+    assert baseline.placements[0] == (0, tiny_problem.room_index["R-A"])
+
+    fresh = evaluate(result.new_problem, result.solution)
+    assert result.cost_after.total == pytest.approx(fresh.total, abs=1e-9)
+    assert result.repair_cost == pytest.approx(
+        result.cost_after.total
+        + result.params["lambda_perturbation"] * result.perturbation,
+        abs=1e-9,
+    )
+    assert result.delta_soft == pytest.approx(
+        result.soft_after - result.soft_before, abs=1e-9
+    )
+    oracle = diff_solutions(tiny_problem, baseline, result.new_problem, result.solution)
+    assert [
+        (change.event_id, change.old, change.new, change.kind, change.delta)
+        for change in result.changes
+    ] == [
+        (change.event_id, change.old, change.new, change.kind, change.delta)
+        for change in oracle
+    ]
+    assert result.to_dict()["status"] == "repaired"
+
+
+def test_repair_no_op_when_disruption_hits_nothing(tiny_dataset, tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    disruption = room_closed(tiny_dataset, "R-B", days=["Mon"], periods=[0])
+    result = repair(tiny_problem, baseline, disruption, params={"max_level": 1})
+    assert result.status == "no_op"
+    assert result.level_reached == 0
+    assert result.changes == []
+    assert result.affected_events == ()
+    assert result.feasible
+
+
+def test_repair_impossible_on_new_teacher_overload(tiny_dataset, tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    baseline_before = list(baseline.placements)
+    disruption = teacher_unavailable(tiny_dataset, "T-A", whole_week=True)
+    result = repair(tiny_problem, baseline, disruption, params={"max_level": 1})
+    assert result.status == "impossible"
+    assert result.new_problem is None
+    assert result.solution is None
+    assert result.issues
+    assert not result.feasible
+    assert result.level_reached == 0
+    assert baseline.placements == baseline_before
+
+
+def test_repair_params_validate_unknown_and_ranges() -> None:
+    assert resolve_repair_params(None)["max_level"] == 3
+    with pytest.raises(ValueError):
+        resolve_repair_params({"nope": 1})
+    with pytest.raises(ValueError):
+        resolve_repair_params({"max_level": 4})
+    with pytest.raises(ValueError):
+        resolve_repair_params({"lambda_perturbation": -1})
 
 
 def test_event_delta_scale_and_shared_section_extra(tiny_problem) -> None:
