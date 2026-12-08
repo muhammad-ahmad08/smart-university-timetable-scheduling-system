@@ -14,13 +14,23 @@ from .disruption import (
     room_closed,
     teacher_unavailable,
 )
+from .perturbation import (
+    RepairPenalty,
+    event_delta,
+    related_neighbourhood,
+    unlock_neighbourhood,
+)
 
 __all__ = [
     "Disruption",
     "DisruptionPreview",
+    "RepairPenalty",
     "apply_disruption",
+    "event_delta",
     "precheck",
     "preview_disruption",
+    "related_neighbourhood",
     "room_closed",
     "teacher_unavailable",
+    "unlock_neighbourhood",
 ]

@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-from timetabler.data import validate_dataset
-from timetabler.model import Solution, build_problem, verify
+from timetabler.constraints import sample_legal_move
+from timetabler.data import (
+    Course,
+    Offering,
+    Section,
+    Teacher,
+    validate_dataset,
+)
+from timetabler.model import Solution, apply_move_inplace, build_problem, verify
 from timetabler.repair import (
+    RepairPenalty,
     apply_disruption,
+    event_delta,
     precheck,
     preview_disruption,
+    related_neighbourhood,
     room_closed,
     teacher_unavailable,
+    unlock_neighbourhood,
 )
+
+MOVABLE_KINDS = ("relocate", "swap", "room", "day", "lab_swap")
 
 
 def _valid_solution(problem) -> Solution:
@@ -155,3 +169,108 @@ def test_precheck_reports_new_teacher_overload(tiny_dataset) -> None:
         for issue in issues
     )
     assert validate_dataset(tiny_dataset).error_count == 0
+
+
+def test_event_delta_scale_and_shared_section_extra(tiny_problem) -> None:
+    index = tiny_problem.event_index["O-A-S1"]
+    baseline = (0, tiny_problem.room_index["R-A"])
+    assert event_delta(tiny_problem, index, baseline, baseline) == 0
+    assert event_delta(tiny_problem, index, baseline, (0, tiny_problem.room_index["R-B"])) == 1
+    assert event_delta(tiny_problem, index, baseline, (2, tiny_problem.room_index["R-A"])) == 2
+    assert event_delta(tiny_problem, index, baseline, (6, tiny_problem.room_index["R-A"])) == 3
+
+    # A three-slot lab is still one event, so its delta is not multiplied.
+    lab_index = tiny_problem.event_index["O-L-S1"]
+    assert event_delta(
+        tiny_problem,
+        lab_index,
+        (6, tiny_problem.room_index["LAB"]),
+        (12, tiny_problem.room_index["LAB"]),
+    ) == 3
+
+
+def test_event_delta_shared_elective_extra_section(tiny_dataset) -> None:
+    offerings = [
+        offering.model_copy(update={"section_ids": ["SEC-A", "SEC-B"]})
+        if offering.offering_id == "O-A"
+        else offering
+        for offering in tiny_dataset.offerings
+    ]
+    problem = build_problem(tiny_dataset.model_copy(update={"offerings": offerings}))
+    index = problem.event_index["O-A-S1"]
+    baseline = (0, problem.room_index["R-B"])
+    assert event_delta(problem, index, baseline, (2, problem.room_index["R-B"])) == 3
+
+
+def test_repair_penalty_incremental_matches_recompute_for_all_moves(tiny_problem) -> None:
+    baseline = _valid_solution(tiny_problem)
+    solution = baseline.clone()
+    penalty = RepairPenalty(tiny_problem, baseline.placements, 20.0, solution.placements)
+    rng = np.random.default_rng(5)
+    seen = set()
+    for _ in range(250):
+        for kind in MOVABLE_KINDS:
+            move = sample_legal_move(tiny_problem, solution, rng, kind, attempts=60)
+            if move is None:
+                continue
+            expected_change = penalty.delta(tiny_problem, solution, move)
+            before = penalty.value()
+            apply_move_inplace(tiny_problem, solution, move)
+            penalty.apply(tiny_problem, solution, move)
+            assert penalty.value() == pytest.approx(before + expected_change, abs=1e-12)
+            assert penalty.perturbation() == penalty.recompute()
+            seen.add(kind)
+    assert seen == set(MOVABLE_KINDS)
+
+
+def _neighbourhood_problem(tiny_dataset):
+    courses = dict(tiny_dataset.courses)
+    courses["C-C"] = Course(
+        course_id="C-C",
+        title="C",
+        credit_hours=1,
+        type="lecture",
+        weekly_contact_slots=1,
+        session_pattern="1",
+    )
+    sections = dict(tiny_dataset.sections)
+    sections["SEC-C"] = Section(section_id="SEC-C", program="CS", semester=5, size=25)
+    teachers = dict(tiny_dataset.teachers)
+    teachers["T-C"] = Teacher(teacher_id="T-C", name="Teacher C")
+    offerings = [
+        *tiny_dataset.offerings,
+        Offering(offering_id="O-C", course_id="C-C", section_ids=["SEC-C"], teacher_id="T-C"),
+    ]
+    dataset = tiny_dataset.model_copy(
+        update={
+            "courses": courses,
+            "sections": sections,
+            "teachers": teachers,
+            "offerings": offerings,
+        }
+    )
+    return build_problem(dataset)
+
+
+def test_neighbourhoods_share_teacher_section_and_room_type(tiny_dataset) -> None:
+    problem = _neighbourhood_problem(tiny_dataset)
+    placements = {
+        "O-A-S1": (0, problem.room_index["R-A"]),
+        "O-B-S1": (1, problem.room_index["R-B"]),
+        "O-L-S1": (6, problem.room_index["LAB"]),
+        "O-L2-S1": (12, problem.room_index["LAB"]),
+    }
+    o_c = next(placement for placement in problem.domains["O-C-S1"] if placement[0] // 6 == 1)
+    solution = Solution(
+        [placements.get(event.event_id, o_c) for event in problem.events]
+    )
+    affected = [problem.event_index["O-A-S1"]]
+    related = related_neighbourhood(problem, solution, affected, days=1)
+    assert [problem.events[index].event_id for index in related] == ["O-B-S1"]
+
+    unlocked = unlock_neighbourhood(problem, solution, affected, days=1, cap=80)
+    unlocked_ids = [problem.events[index].event_id for index in unlocked]
+    assert "O-B-S1" in unlocked_ids
+    assert "O-C-S1" in unlocked_ids  # room type only
+    assert not set(unlocked) & set(affected)
+    assert len(unlock_neighbourhood(problem, solution, affected, days=1, cap=1)) == 1
