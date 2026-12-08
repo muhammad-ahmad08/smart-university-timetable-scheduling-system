@@ -656,3 +656,29 @@ python scripts/profile_repair.py
 ### 11.4 Spec 5 test coverage snapshot
 
 After the final implementation the fast repair suite (`tests/test_repair.py`) passes **32 tests**, including one `@slow` 20-scenario base test. Static guards cover forbidden solver imports, repair public-package imports, and unseeded global randomness in `timetabler/repair/`. The full repository suite, including the slow Spec 4/5 base tests, passed **142 tests in 253.63 s** (`142 passed in 253.63s (0:04:13)`) at the final gate.
+
+---
+
+## 12. Spec 6 — Streamlit GUI and run registry
+
+| # | Decision | Implemented default | Why / how to change |
+| :--- | :--- | :--- | :--- |
+| U1 | Business/UI logic boundary | Pure functions in `app/services/`; pages only orchestrate/render | Services run without Streamlit and are testable without a browser. |
+| U2 | Stop semantics | Background worker thread + cooperative solver callback | A Streamlit rerun cannot interrupt an inline solver call. Worker threads never call `st.*`. |
+| U3 | Hosted caps | `TIMETABLER_HOSTED=1`, 60 s and 20,000 evaluation caps, one active run | Bounds compute on the free hosted tier; displayed result retains the solver's determinism flag. |
+| U4 | Shared registry location | `timetabler/experiments/` created by Spec 6 | Spec 7 extends these public APIs and preserves JSON record keys. |
+| U5 | Grid detail interaction | Native escaped HTML tooltip + selectable event dataframe | Streamlit's raw HTML renderer cannot report cell clicks. |
+| U6 | Penalty attribution | Exact weighted notes only for S3/S7/S8/S9/S11; context notes otherwise | Avoids inventing event-level blame for group-level terms. |
+| U7 | Apply repair | Current session adopts the disrupted problem and dataset | Later solving/views must respect the external closure; VersionStore undo restores the prior problem too. |
+| U8 | HTML safety | One `unsafe_allow_html` grid renderer; escape all uploaded strings | Enforced by AST and hostile-title tests. |
+| U9 | Compare both solvers | Sequential GA then SA on the same problem and budget mode | Avoids concurrent CPU contention; an outer worker keeps Stop functional. |
+| U10 | Demo inputs | Generate `demo_defects.zip` and `demo_fixed.zip` via `scripts/make_demo_assets.py` | Reproduces the upload/validation portion of the live demo. |
+| U11 | Manual editing | Deferred optional selectbox editor | No P0 acceptance criterion or other page depends on it. |
+
+Additional implementation notes: fingerprints cover the effective reweighted
+problem config by snapshotting `problem.dataset` with `problem.config`; public
+`dataset_fingerprint(dataset)` remains one-argument. ZIP members are read without
+extraction, using a running uncompressed-byte cap; duplicate whitelisted
+basenames are rejected. Streamlit 1.68, Plotly 7.2 and Matplotlib 3.11 installed
+successfully in the available Python 3.14.4 environment; app dependencies remain
+outside `timetabler/`.

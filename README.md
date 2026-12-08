@@ -3,11 +3,12 @@
 Assignment 3 (Complex Computing Problem) — automated university timetable
 scheduling with a Genetic Algorithm and Simulated Annealing.
 
-The repository implements **Specs 1–5**:
+The repository implements **Specs 1–6**:
 deterministic event expansion, legal domains, solution/move primitives,
 constraint evaluation, independent verification, comparable Genetic Algorithm
 (GA) and Simulated Annealing (SA) solvers using shared infrastructure, and a
-minimal-perturbation repair engine with versions and diff export.
+minimal-perturbation repair engine with versions and diff export, plus a five-page
+Streamlit GUI with run history, exports, repair and analytics.
 
 ## Setup
 
@@ -18,6 +19,28 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+## Run the GUI
+
+```bash
+streamlit run app/Home.py
+```
+
+The five pages guide the workflow: load/validate data, solve with GA or SA,
+view/export a verified timetable, repair a disruption, then inspect run history,
+fairness and utilisation. Solver runs are saved as JSON plus a history CSV under
+`runs/`; uploaded datasets are snapshotted there so their runs can be reopened.
+On hosted deployments, `runs/` is ephemeral—download any records you need.
+Set `TIMETABLER_HOSTED=1` to enable the hosted compute caps and
+`TIMETABLER_RUNS_DIR` to choose a different run-record location.
+
+Recreate the reproducible upload demo bundles with:
+
+```bash
+python scripts/make_demo_assets.py
+```
+
+The script writes `data/demo_defects.zip` and `data/demo_fixed.zip`.
 
 ## Generate the datasets
 
@@ -77,6 +100,9 @@ The tests cover:
   neighbourhoods, Levels 1–3 and rollback, fail-safe partial/impossible results,
   byte-for-byte unchanged-event checks, versions/diff/CSV, random scenarios and
   full-resolve baselines.
+- Spec 6 event penalty explanations, JSON run registry/fingerprints, fairness,
+  upload safety, solver controller, grid exports, static security guards and
+  Streamlit page smoke tests.
 
 The 60-second base integration test is marked `slow`:
 
