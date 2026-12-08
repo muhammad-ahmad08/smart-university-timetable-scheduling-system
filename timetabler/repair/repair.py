@@ -574,6 +574,9 @@ def repair(
             best = state
         # The next level starts from the best state so it can never regress.
         working = Solution(list(best.placements))
+        if outcome.stats.get("time_cap_fired") or outcome.stats.get("timed_out"):
+            deterministic = False
+            stats["time_cap_fired"] = True
         if perf_counter() - started > float(resolved["time_cap_s"]):
             deterministic = False
             stats["time_cap_fired"] = True

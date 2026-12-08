@@ -13,13 +13,16 @@ import pytest
 from timetabler.constraints import evaluate, sample_legal_move
 from timetabler.data import (
     Course,
+    Dataset,
     Offering,
+    Room,
     Section,
     Teacher,
+    TimetableConfig,
     validate_dataset,
 )
 from timetabler.model import Solution, apply_move_inplace, build_cache, build_problem, verify
-from timetabler.repair.levels import level2_eject
+from timetabler.repair.levels import level2_eject, level3_search
 from timetabler.repair import (
     DIFF_COLUMNS,
     RepairPenalty,
@@ -298,6 +301,38 @@ def test_level2_failed_ejection_restores_bit_identical_state(tiny_problem) -> No
     assert cache.signature == fresh.signature
 
 
+def test_level3_unlocks_neighbour_but_never_locked_events(tiny_problem) -> None:
+    room_a = tiny_problem.room_index["R-A"]
+    room_b = tiny_problem.room_index["R-B"]
+    lab = tiny_problem.room_index["LAB"]
+    solution = Solution([(0, room_a), (0, room_b), (6, lab), (12, lab)])
+    baseline = solution.clone()
+    penalty = RepairPenalty(
+        tiny_problem, baseline.placements, 20.0, solution.placements
+    )
+    outcome = level3_search(
+        tiny_problem,
+        solution,
+        [tiny_problem.event_index["O-B-S1"]],
+        baseline.placements,
+        penalty,
+        params={
+            "level3_max_evaluations": 2500,
+            "level3_time_cap_s": 2.0,
+            "neighbourhood_days": 1,
+            "neighbourhood_cap": 80,
+            "level3_sa_params": {},
+        },
+        seed=0,
+    )
+    assert outcome.stats["time_cap_fired"] is False
+    assert verify(tiny_problem, solution).hard_violations == 0
+    assert outcome.changed["O-A-S1"][0] == 3
+    assert outcome.changed["O-A-S1"][1] == "neighbourhood_reopt"
+    assert solution.placements[2] == (6, lab)
+    assert solution.placements[3] == (12, lab)
+
+
 def test_repair_no_op_when_disruption_hits_nothing(tiny_dataset, tiny_problem) -> None:
     baseline = _valid_solution(tiny_problem)
     disruption = room_closed(tiny_dataset, "R-B", days=["Mon"], periods=[0])
@@ -307,6 +342,70 @@ def test_repair_no_op_when_disruption_hits_nothing(tiny_dataset, tiny_problem) -
     assert result.changes == []
     assert result.affected_events == ()
     assert result.feasible
+
+
+def _one_room_partial_case():
+    config = TimetableConfig()
+    total = config.total_slots
+    availability = {
+        (teacher_id, slot): "available" if slot in (0, 1) else "blocked"
+        for teacher_id in ("T1", "T2")
+        for slot in range(total)
+    }
+    dataset = Dataset(
+        config=config,
+        courses={
+            "C1": Course(
+                course_id="C1",
+                title="C1",
+                credit_hours=1,
+                type="lecture",
+                weekly_contact_slots=1,
+                session_pattern="1",
+            ),
+            "C2": Course(
+                course_id="C2",
+                title="C2",
+                credit_hours=1,
+                type="lecture",
+                weekly_contact_slots=1,
+                session_pattern="1",
+            ),
+        },
+        sections={
+            "S1": Section(section_id="S1", program="CS", semester=5, size=10),
+            "S2": Section(section_id="S2", program="CS", semester=5, size=10),
+        },
+        teachers={
+            "T1": Teacher(teacher_id="T1", name="T1"),
+            "T2": Teacher(teacher_id="T2", name="T2"),
+        },
+        rooms={"R1": Room(room_id="R1", type="lecture", capacity=50, building="Main")},
+        offerings=[
+            Offering(offering_id="O1", course_id="C1", section_ids=["S1"], teacher_id="T1"),
+            Offering(offering_id="O2", course_id="C2", section_ids=["S2"], teacher_id="T2"),
+        ],
+        availability=availability,
+    )
+    problem = build_problem(dataset)
+    solution = Solution([(0, problem.room_index["R1"]), (1, problem.room_index["R1"])])
+    disruption = room_closed(dataset, "R1", days=["Mon"], periods=[1])
+    return dataset, problem, solution, disruption
+
+
+def test_repair_partial_fails_safe_with_unplaceable_reasons() -> None:
+    _, problem, solution, disruption = _one_room_partial_case()
+    baseline_before = list(solution.placements)
+    result = repair(problem, solution, disruption, params={"max_level": 3}, seed=0)
+    assert result.status == "partial"
+    assert result.feasible is False
+    assert result.cost_after is not None and result.cost_after.hard_violations > 0
+    assert result.unplaceable
+    assert {item.event_id for item in result.unplaceable} >= {"O1-S1", "O2-S1"}
+    assert all(item.reason for item in result.unplaceable)
+    assert result.suggested_action == "full_resolve"
+    assert result.solution is not None
+    assert solution.placements == baseline_before
 
 
 def test_repair_impossible_on_new_teacher_overload(tiny_dataset, tiny_problem) -> None:

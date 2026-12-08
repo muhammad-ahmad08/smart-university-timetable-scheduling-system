@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Sequence
@@ -20,9 +21,13 @@ from timetabler.model import (
     apply_move_inplace,
     build_cache,
 )
-from timetabler.solvers import build_context
+from timetabler.solvers import (
+    SA_DEFAULT_PARAMS,
+    build_context,
+    solve_sa_from,
+)
 
-from .perturbation import RepairPenalty, event_delta
+from .perturbation import RepairPenalty, event_delta, unlock_neighbourhood
 
 
 @dataclass
@@ -365,10 +370,77 @@ def level3_search(
     params: dict[str, Any] | None = None,
     seed: int = 0,
 ) -> LevelOutcome:
-    """Restricted-SA placeholder filled in by the Level 3 implementation phase."""
+    """Search the perturbation neighbourhood with the shared SA driver.
 
-    del problem, solution, affected, baseline_placements, penalty, params, seed
-    return LevelOutcome(stats={"seconds": 0.0, "implemented": False})
+    SA is warm-started from the current repair state and restricted to ``A`` plus
+    ranked unlocking neighbours.  The shared best tracking keeps the returned
+    state no worse than the warm start under the lambda-weighted repair objective.
+    """
+
+    started = perf_counter()
+    settings = {} if params is None else dict(params)
+    sa_params = deepcopy(SA_DEFAULT_PARAMS)
+    user_sa_params = settings.get("level3_sa_params") or {}
+    if not isinstance(user_sa_params, dict):
+        raise ValueError("level3_sa_params must be a dictionary")
+    sa_params.update(deepcopy(user_sa_params))
+    sa_params["max_evaluations"] = int(settings.get("level3_max_evaluations", 2500))
+    sa_params["time_budget_s"] = float(settings.get("level3_time_cap_s", 2.0))
+
+    baseline_solution = Solution(list(baseline_placements))
+    affected_set = set(int(index) for index in affected)
+    unlocked = unlock_neighbourhood(
+        problem,
+        baseline_solution,
+        affected_set,
+        days=int(settings.get("neighbourhood_days", 1)),
+        cap=int(settings.get("neighbourhood_cap", 80)),
+    )
+    movable = sorted(affected_set.union(unlocked))
+    before = list(solution.placements)
+    result = solve_sa_from(
+        problem,
+        sa_params,
+        int(seed),
+        initial_solution=solution,
+        movable_events=movable,
+        penalty=penalty,
+    )
+    after = list(result.best_solution.placements)
+    changed: dict[str, tuple[int, str]] = {}
+    outside_moved = 0
+    for index, placement in enumerate(after):
+        if tuple(placement) == tuple(before[index]):
+            continue
+        event_id = problem.events[index].event_id
+        if index in affected_set:
+            changed[event_id] = (3, "directly_hit")
+        else:
+            changed[event_id] = (3, "neighbourhood_reopt")
+            outside_moved += 1
+    solution.placements = after
+    solution._cache = (
+        result.best_solution._cache.clone()
+        if result.best_solution._cache is not None
+        else None
+    )
+    return LevelOutcome(
+        changed=changed,
+        stats={
+            "seconds": perf_counter() - started,
+            "movable": len(movable),
+            "unlocked": len(unlocked),
+            "outside_moved": outside_moved,
+            "stop_reason": result.stop_reason,
+            "sa_evaluations": int(result.evaluations),
+            "sa_full_evaluations": int(result.full_evaluations),
+            "sa_delta_evaluations": int(result.delta_evaluations),
+            "hv_after_search": int(result.best_cost.hard_violations),
+            "time_cap_fired": result.stop_reason == "time_budget",
+        },
+        delta_evaluations=int(result.delta_evaluations),
+        full_evaluations=int(result.full_evaluations),
+    )
 
 
 __all__ = ["LevelOutcome", "level1_reinsert", "level2_eject", "level3_search"]
