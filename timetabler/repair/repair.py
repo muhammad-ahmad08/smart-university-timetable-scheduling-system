@@ -22,7 +22,14 @@ from timetabler.model import (
     explain_domain,
     verify,
 )
-from timetabler.solvers import LightOccupancy, build_context, vector_clash_counts
+from timetabler.solvers import (
+    LightOccupancy,
+    build_context,
+    solve_from as solve_ga_from,
+    solve_sa,
+    solve_sa_from,
+    vector_clash_counts,
+)
 
 from .disruption import (
     Disruption,
@@ -446,10 +453,13 @@ def _annotate_changes(
     changes: list[EventChange],
     assignments: dict[str, tuple[int, str]],
     fallback_level: int,
+    fallback_reason: str = "directly_hit",
 ) -> list[EventChange]:
     annotated: list[EventChange] = []
     for change in changes:
-        level, reason = assignments.get(change.event_id, (fallback_level, "directly_hit"))
+        level, reason = assignments.get(
+            change.event_id, (fallback_level, fallback_reason)
+        )
         annotated.append(
             replace(
                 change,
@@ -458,6 +468,110 @@ def _annotate_changes(
             )
         )
     return sorted(annotated, key=lambda item: item.event_id)
+
+
+def _finalize_result(
+    *,
+    problem: Problem,
+    baseline: Solution,
+    new_problem: Problem,
+    final_solution: Solution,
+    disruption: Disruption,
+    params: dict[str, Any],
+    seed: int,
+    started: float,
+    cost_before: CostBreakdown,
+    affected_ids: tuple[str, ...],
+    neighbourhood_size: int,
+    assignments: dict[str, tuple[int, str]],
+    level_reached: int,
+    fallback_level: int,
+    fallback_reason: str,
+    full_evaluations: int,
+    delta_evaluations: int,
+    deterministic: bool,
+    stats: dict[str, Any],
+    status_override: RepairStatus | None = None,
+) -> RepairResult:
+    """Shared finalisation so repair and full_resolve report comparable fields."""
+
+    final_breakdown = evaluate(new_problem, final_solution)
+    full_evaluations += 1
+    verification = verify(new_problem, final_solution)
+    changes = _annotate_changes(
+        diff_solutions(problem, baseline, new_problem, final_solution),
+        assignments,
+        fallback_level=fallback_level,
+        fallback_reason=fallback_reason,
+    )
+    perturbation = int(sum(change.delta for change in changes))
+    lam = float(params.get("lambda_perturbation", DEFAULT_PARAMS["lambda_perturbation"]))
+    repair_cost = float(final_breakdown.total + lam * perturbation)
+    status: RepairStatus = status_override or (
+        "repaired" if final_breakdown.hard_violations == 0 else "partial"
+    )
+
+    unplaceable: list[UnplaceableEvent] = []
+    if status == "partial":
+        for index in conflict_events(new_problem, final_solution):
+            event = new_problem.events[index]
+            explanation = (
+                explain_domain(new_problem, event.event_id)
+                if not new_problem.domains[event.event_id]
+                else None
+            )
+            unplaceable.append(
+                UnplaceableEvent(
+                    event_id=event.event_id,
+                    reason="still involved in a hard violation after the last permitted level",
+                    explanation=explanation,
+                )
+            )
+
+    warnings: list[str] = []
+    if any(reason == "neighbourhood_reopt" for _, reason in assignments.values()):
+        warnings.append(
+            "Level 3 used: "
+            f"{sum(reason == 'neighbourhood_reopt' for _, reason in assignments.values())} "
+            "events outside the directly affected set moved"
+        )
+
+    return RepairResult(
+        status=status,
+        disruption=disruption,
+        baseline_solution=baseline,
+        new_problem=new_problem,
+        solution=final_solution,
+        affected_events=affected_ids,
+        changes=changes,
+        moved_count=len(changes),
+        neighbourhood_size=neighbourhood_size,
+        moved_fraction=(
+            len(changes) / neighbourhood_size if neighbourhood_size else 0.0
+        ),
+        perturbation=float(perturbation),
+        cost_before=cost_before,
+        cost_after=final_breakdown,
+        soft_before=_soft_total(cost_before),
+        soft_after=_soft_total(final_breakdown),
+        delta_soft=_soft_total(final_breakdown) - _soft_total(cost_before),
+        repair_cost=repair_cost,
+        level_reached=level_reached,  # type: ignore[arg-type]
+        unplaceable=unplaceable,
+        issues=[],
+        verification=verification,
+        feasible=verification.is_feasible,
+        runtime_s=perf_counter() - started,
+        params=params,
+        seed=int(seed),
+        evaluations=full_evaluations + delta_evaluations,
+        full_evaluations=full_evaluations,
+        delta_evaluations=delta_evaluations,
+        deterministic=deterministic,
+        warnings=warnings,
+        suggested_action="full_resolve" if status == "partial" else None,
+        stats=stats,
+    )
 
 
 def repair(
@@ -628,78 +742,151 @@ def repair(
             ),
         )
 
-    final_solution = Solution(list(best.placements))
-    final_breakdown = evaluate(new_problem, final_solution)
-    full_evaluations += 1
-    verification = verify(new_problem, final_solution)
-    changes = _annotate_changes(
-        diff_solutions(problem, baseline, new_problem, final_solution),
-        assignments,
-        fallback_level=int(best.level),
-    )
-    perturbation = int(sum(change.delta for change in changes))
-    repair_cost = float(final_breakdown.total + lam * perturbation)
-    status: RepairStatus = "repaired" if final_breakdown.hard_violations == 0 else "partial"
-
-    unplaceable: list[UnplaceableEvent] = []
-    if status == "partial":
-        for index in conflict_events(new_problem, final_solution):
-            event = new_problem.events[index]
-            explanation = (
-                explain_domain(new_problem, event.event_id)
-                if not new_problem.domains[event.event_id]
-                else None
-            )
-            unplaceable.append(
-                UnplaceableEvent(
-                    event_id=event.event_id,
-                    reason="still involved in a hard violation after the last permitted level",
-                    explanation=explanation,
-                )
-            )
-
-    warnings: list[str] = []
-    if any(reason == "neighbourhood_reopt" for _, reason in assignments.values()):
-        warnings.append(
-            "Level 3 used: "
-            f"{sum(reason == 'neighbourhood_reopt' for _, reason in assignments.values())} "
-            "events outside the directly affected set moved"
-        )
-
-    return RepairResult(
-        status=status,
-        disruption=disruption,
-        baseline_solution=baseline,
+    return _finalize_result(
+        problem=problem,
+        baseline=baseline,
         new_problem=new_problem,
-        solution=final_solution,
-        affected_events=affected_ids,
-        changes=changes,
-        moved_count=len(changes),
-        neighbourhood_size=neighbourhood_size,
-        moved_fraction=(
-            len(changes) / neighbourhood_size if neighbourhood_size else 0.0
-        ),
-        perturbation=float(perturbation),
-        cost_before=cost_before,
-        cost_after=final_breakdown,
-        soft_before=_soft_total(cost_before),
-        soft_after=_soft_total(final_breakdown),
-        delta_soft=_soft_total(final_breakdown) - _soft_total(cost_before),
-        repair_cost=repair_cost,
-        level_reached=best.level,  # type: ignore[arg-type]
-        unplaceable=unplaceable,
-        issues=[],
-        verification=verification,
-        feasible=verification.is_feasible,
-        runtime_s=perf_counter() - started,
+        final_solution=Solution(list(best.placements)),
+        disruption=disruption,
         params=resolved,
-        seed=int(seed),
-        evaluations=full_evaluations + delta_evaluations,
+        seed=seed,
+        started=started,
+        cost_before=cost_before,
+        affected_ids=affected_ids,
+        neighbourhood_size=neighbourhood_size,
+        assignments=assignments,
+        level_reached=int(best.level),
+        fallback_level=int(best.level),
+        fallback_reason="directly_hit",
         full_evaluations=full_evaluations,
         delta_evaluations=delta_evaluations,
         deterministic=deterministic,
-        warnings=warnings,
-        suggested_action="full_resolve" if status == "partial" else None,
+        stats=stats,
+    )
+
+
+def full_resolve(
+    problem: Problem,
+    baseline_solution: Solution,
+    disruption: Disruption,
+    algorithm: Literal["sa", "ga"] = "sa",
+    params: dict[str, Any] | None = None,
+    seed: int = 0,
+    warm_start: bool = True,
+) -> RepairResult:
+    """Solve the whole post-disruption problem as the E9 baseline.
+
+    This deliberately avoids the minimal-change machinery: it exists to answer
+    "what would a global re-solve cost?" while reusing the same disruption,
+    pre-check, verification, diff and result assembly as :func:`repair`.  Warm
+    start uses the same provisional placement as repair and is the fairer
+    comparison; cold start is the report's from-scratch baseline.
+    """
+
+    if algorithm not in {"sa", "ga"}:
+        raise ValueError("algorithm must be 'sa' or 'ga'")
+    started = perf_counter()
+    baseline = baseline_solution.clone()
+    baseline_placements = list(baseline.placements)
+    cost_before = evaluate(problem, baseline)
+    full_evaluations = 1
+    solver_params = deepcopy(params or {})
+    lam = float(DEFAULT_PARAMS["lambda_perturbation"])
+
+    prepared = _prepare_new_problem(problem, baseline_placements, disruption)
+    if prepared.new_problem is None:
+        stage = "precheck" if prepared.issues else "empty_domain"
+        return _impossible_result(
+            problem=problem,
+            baseline=baseline,
+            disruption=disruption,
+            params=solver_params,
+            seed=seed,
+            cost_before=cost_before,
+            started=started,
+            issues=prepared.issues,
+            explanations=prepared.explanations,
+            stage=stage,
+        )
+
+    new_problem = prepared.new_problem
+    affected = prepared.affected
+    affected_ids = tuple(sorted(new_problem.events[index].event_id for index in affected))
+    related = related_neighbourhood(
+        problem,
+        baseline,
+        affected,
+        days=int(DEFAULT_PARAMS["neighbourhood_days"]),
+    )
+    neighbourhood_size = len(affected) + len(related)
+    provisional = _provisional_solution(new_problem, baseline_placements, affected)
+    provisional_state = _measure(
+        new_problem, provisional, baseline_placements, lam, level=0
+    )
+    full_evaluations += 1
+
+    if warm_start:
+        if algorithm == "sa":
+            solver_result = solve_sa_from(
+                new_problem,
+                solver_params,
+                int(seed),
+                initial_solution=provisional,
+            )
+        else:
+            solver_result = solve_ga_from(
+                new_problem,
+                solver_params,
+                int(seed),
+                initial_population=[provisional],
+            )
+        strategy = f"full_resolve_warm"
+    else:
+        if algorithm == "sa":
+            solver_result = solve_sa(new_problem, solver_params, int(seed))
+        else:
+            solver_result = solve_ga_from(
+                new_problem, solver_params, int(seed)
+            )
+        strategy = f"full_resolve_cold"
+
+    assignments = {event_id: (1, "directly_hit") for event_id in affected_ids}
+    stats = {
+        "stage": "full_resolve",
+        "strategy": strategy,
+        "algorithm": algorithm,
+        "provisional_hv": int(provisional_state.breakdown.hard_violations),
+        "provisional_cost": float(provisional_state.breakdown.total),
+        "warm_start_initial_cost": (
+            float(provisional_state.breakdown.total) if warm_start else None
+        ),
+        "solver_stop_reason": solver_result.stop_reason,
+        "solver_evaluations": int(solver_result.evaluations),
+        "solver_full_evaluations": int(solver_result.full_evaluations),
+        "solver_delta_evaluations": int(solver_result.delta_evaluations),
+        "solver_runtime_s": float(solver_result.runtime_s),
+        "solver_feasible": bool(solver_result.feasible),
+        "solver_hv": int(solver_result.best_cost.hard_violations),
+    }
+    return _finalize_result(
+        problem=problem,
+        baseline=baseline,
+        new_problem=new_problem,
+        final_solution=solver_result.best_solution,
+        disruption=disruption,
+        params=solver_result.params,
+        seed=seed,
+        started=started,
+        cost_before=cost_before,
+        affected_ids=affected_ids,
+        neighbourhood_size=neighbourhood_size,
+        assignments=assignments,
+        level_reached=0,
+        fallback_level=3,
+        fallback_reason="neighbourhood_reopt",
+        full_evaluations=full_evaluations + int(solver_result.full_evaluations),
+        delta_evaluations=int(solver_result.delta_evaluations),
+        deterministic=bool(solver_result.deterministic),
         stats=stats,
     )
 
@@ -708,6 +895,7 @@ __all__ = [
     "DEFAULT_PARAMS",
     "RepairResult",
     "UnplaceableEvent",
+    "full_resolve",
     "repair",
     "resolve_repair_params",
 ]

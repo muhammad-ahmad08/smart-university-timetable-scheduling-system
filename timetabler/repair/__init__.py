@@ -24,9 +24,11 @@ from .repair import (
     DEFAULT_PARAMS,
     RepairResult,
     UnplaceableEvent,
+    full_resolve,
     repair,
     resolve_repair_params,
 )
+from .scenarios import random_disruption
 from .versions import (
     DIFF_COLUMNS,
     EventChange,
@@ -53,8 +55,10 @@ __all__ = [
     "diff_solutions",
     "diff_to_csv",
     "event_delta",
+    "full_resolve",
     "precheck",
     "preview_disruption",
+    "random_disruption",
     "related_neighbourhood",
     "repair",
     "resolve_repair_params",

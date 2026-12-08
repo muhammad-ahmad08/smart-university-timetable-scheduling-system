@@ -24,6 +24,7 @@ from timetabler.data import (
 from timetabler.model import Solution, apply_move_inplace, build_cache, build_problem, verify
 from timetabler.repair.levels import level2_eject, level3_search
 from timetabler.repair import (
+    DEFAULT_PARAMS,
     DIFF_COLUMNS,
     RepairPenalty,
     VersionStore,
@@ -32,8 +33,10 @@ from timetabler.repair import (
     diff_solutions,
     diff_to_csv,
     event_delta,
+    full_resolve,
     precheck,
     preview_disruption,
+    random_disruption,
     related_neighbourhood,
     repair,
     resolve_repair_params,
@@ -511,6 +514,70 @@ def _neighbourhood_problem(tiny_dataset):
         }
     )
     return build_problem(dataset)
+
+
+def test_random_disruption_is_deterministic_non_empty_and_covers_scopes(
+    tiny_problem,
+) -> None:
+    solution = _valid_solution(tiny_problem)
+    first = random_disruption(
+        tiny_problem, solution, np.random.default_rng(2026)
+    )
+    second = random_disruption(
+        tiny_problem, solution, np.random.default_rng(2026)
+    )
+    assert first == second
+    assert preview_disruption(tiny_problem, solution, first).count > 0
+
+    kinds = set()
+    scopes = set()
+    rng = np.random.default_rng(12345)
+    for _ in range(200):
+        disruption = random_disruption(tiny_problem, solution, rng)
+        assert preview_disruption(tiny_problem, solution, disruption).count > 0
+        kinds.add(disruption.kind)
+        scopes.add(len(disruption.slots))
+    assert kinds == {"teacher_unavailable", "room_closed"}
+    assert scopes == {2, 3, tiny_problem.config.slots_per_day, tiny_problem.config.total_slots}
+
+
+def test_full_resolve_warm_and_cold_reach_feasible_and_report_like_repair(
+    tiny_dataset, tiny_problem
+) -> None:
+    baseline = _valid_solution(tiny_problem)
+    disruption = teacher_unavailable(tiny_dataset, "T-A", days=["Mon"], periods=[0])
+    results = [
+        full_resolve(
+            tiny_problem,
+            baseline,
+            disruption,
+            algorithm="sa",
+            params={"max_evaluations": 1500, "time_budget_s": 2.0},
+            seed=0,
+            warm_start=warm,
+        )
+        for warm in (True, False)
+    ]
+    for result in results:
+        assert result.status == "repaired"
+        assert result.feasible
+        assert result.verification is not None and result.verification.hard_violations == 0
+        assert result.level_reached == 0
+        assert result.stats["strategy"] in {
+            "full_resolve_warm",
+            "full_resolve_cold",
+        }
+        assert result.cost_after is not None
+        assert result.repair_cost == pytest.approx(
+            result.cost_after.total
+            + DEFAULT_PARAMS["lambda_perturbation"] * result.perturbation,
+            abs=1e-9,
+        )
+        assert result.changes
+    assert results[0].stats["warm_start_initial_cost"] == pytest.approx(
+        results[0].stats["provisional_cost"]
+    )
+    assert results[1].stats["warm_start_initial_cost"] is None
 
 
 def test_diff_solutions_and_csv_columns(tiny_problem) -> None:
