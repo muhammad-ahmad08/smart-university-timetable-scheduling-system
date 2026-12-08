@@ -30,6 +30,7 @@ from .common import (
     Budget,
     EvalCounter,
     LightOccupancy,
+    PenaltyTerm,
     ProgressEvent,
     SolveCallback,
     SolveResult,
@@ -43,7 +44,7 @@ from .common import (
 )
 
 __all__ = [
-    "DEFAULT_STREAM_NAMES", "Budget", "EvalCounter", "LightOccupancy", "ProgressEvent",
+    "DEFAULT_STREAM_NAMES", "Budget", "EvalCounter", "LightOccupancy", "PenaltyTerm", "ProgressEvent",
     "SolveCallback", "SolveResult", "SolverContext", "StopReason", "build_context",
     "DEFAULT_PARAMS", "MUTATION_KINDS", "RepairStats", "conflict_event_indices",
     "constructive_solution",

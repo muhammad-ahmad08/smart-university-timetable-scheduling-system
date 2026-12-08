@@ -1,0 +1,29 @@
+{
+  "params": {
+    "max_evaluations": 500,
+    "t0_accept": 0.5,
+    "calibration_moves": 50,
+    "max_iterations": 200
+  },
+  "seed": 7,
+  "placements": [[13, 1], [2, 1], [19, 0], [7, 0]],
+  "history": [
+    {"iteration": 0.0, "evaluations": 51.0, "temperature": 1.8935370594263103, "current_cost": 10.65151515151515, "best_cost": 10.65151515151515, "best_hv": 0.0, "best_soft": 10.65151515151515, "acceptance_rate": 0.0},
+    {"iteration": 20.0, "evaluations": 71.0, "temperature": 1.8935370594263103, "current_cost": 6.403409090909091, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.85},
+    {"iteration": 40.0, "evaluations": 91.0, "temperature": 0.7100252760361683, "current_cost": 4.462121212121211, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.75},
+    {"iteration": 60.0, "evaluations": 111.0, "temperature": 0.5386092521049433, "current_cost": 5.6515151515151505, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.75},
+    {"iteration": 80.0, "evaluations": 131.0, "temperature": 0.4085769003500501, "current_cost": 5.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.5},
+    {"iteration": 100.0, "evaluations": 151.0, "temperature": 0.3099372742804815, "current_cost": 5.6515151515151505, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.7},
+    {"iteration": 120.0, "evaluations": 171.0, "temperature": 0.2351114659348427, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.65},
+    {"iteration": 140.0, "evaluations": 191.0, "temperature": 0.17835028569040945, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.6},
+    {"iteration": 160.0, "evaluations": 211.0, "temperature": 0.13529252722479296, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.65},
+    {"iteration": 180.0, "evaluations": 231.0, "temperature": 0.10262987722175329, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.75},
+    {"iteration": 200.0, "evaluations": 251.0, "temperature": 0.07785272338842045, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.5},
+    {"iteration": 200.0, "evaluations": 251.0, "temperature": 0.05905733011740581, "current_cost": 4.84090909090909, "best_cost": 4.462121212121211, "best_hv": 0.0, "best_soft": 4.462121212121211, "acceptance_rate": 0.0}
+  ],
+  "evaluations": 251,
+  "full_evaluations": 1,
+  "delta_evaluations": 250,
+  "stop_reason": "max_iterations",
+  "best_cost": 4.462121212121212
+}

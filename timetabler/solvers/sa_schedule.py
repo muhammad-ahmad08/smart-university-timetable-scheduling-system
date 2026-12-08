@@ -144,6 +144,7 @@ def calibrate_t0(
     n_moves: int,
     target_accept: float,
     move_sampler: MoveSampler,
+    penalty: Any | None = None,
 ) -> CalibrationResult:
     """Choose ``T_0`` so the initial acceptance of worsening soft moves is ``target_accept``.
 
@@ -154,7 +155,10 @@ def calibrate_t0(
 
     Every ``delta_total`` call is counted as one delta evaluation because
     calibration consumes real budget; sampling is bounded so a pathologically
-    unproductive neighbourhood cannot hang the solver.
+    unproductive neighbourhood cannot hang the solver.  A repair penalty is
+    added to the sampled delta so ``T_0`` reflects the objective the search
+    will actually optimise; with ``penalty=None`` the draws and results are
+    unchanged.
     """
 
     if n_moves < 1:
@@ -174,7 +178,10 @@ def calibrate_t0(
         result = delta_total(problem, solution, move)
         counter.add_delta()
         sampled += 1
-        deltas.append((float(result.d_total), int(result.d_hv)))
+        step_delta = float(result.d_total)
+        if penalty is not None:
+            step_delta += float(penalty.delta(problem, solution, move))
+        deltas.append((step_delta, int(result.d_hv)))
 
     hard_bound = float(problem.config.hard_weight) / 2.0
     # A move that adds a hard violation changes the total by about W_H; the

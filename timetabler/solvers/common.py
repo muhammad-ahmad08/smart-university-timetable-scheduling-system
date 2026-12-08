@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Any, Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Protocol, Sequence
 
 import numpy as np
 
 from timetabler.constraints import CostBreakdown, conflict_events, conflict_indices_from_occupancy
 from timetabler.model import (
+    Move,
     Problem,
     Solution,
     VerificationReport,
@@ -118,6 +119,25 @@ class SolveResult:
 
 
 SolveCallback = Callable[[ProgressEvent], bool] | None
+
+
+class PenaltyTerm(Protocol):
+    """Additive objective term used by repair-aware SA (Spec 5).
+
+    The protocol is intentionally tiny: the solver only needs the current value,
+    the change a proposed move would cause, and a post-acceptance update.  This
+    keeps the perturbation penalty outside ``evaluate`` while sharing one SA
+    implementation for normal optimisation and restricted repair.
+    """
+
+    def value(self) -> float:
+        ...
+
+    def delta(self, problem: Problem, solution: Solution, move: Move) -> float:
+        ...
+
+    def apply(self, problem: Problem, solution: Solution, move: Move) -> None:
+        ...
 
 
 class EvalCounter:

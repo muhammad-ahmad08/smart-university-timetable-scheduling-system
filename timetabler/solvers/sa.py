@@ -21,6 +21,7 @@ from timetabler.model import Problem, Solution, apply_move_inplace, verify
 from timetabler.solvers.common import (
     Budget,
     EvalCounter,
+    PenaltyTerm,
     ProgressEvent,
     SolveResult,
     StopReason,
@@ -151,14 +152,18 @@ def solve_from(
     *,
     initial_solution: Solution | None = None,
     movable_events: Sequence[int] | None = None,
+    penalty: PenaltyTerm | None = None,
     _debug_check_conflicts: bool = False,
 ) -> SolveResult:
     """Run SA, optionally warm-started and restricted to a movable event set.
 
     ``movable_events`` locks every other event: it is never proposed as the moved
     event or as a swap partner, and its placement in the result is bit-identical
-    to the input.  Spec 5 uses this for restricted repair.  Keeping both extra
-    arguments keyword-only preserves the frozen public signature.
+    to the input.  ``penalty`` adds a repair perturbation term to the objective
+    used for acceptance, calibration, logging and best tracking while leaving
+    ``SolveResult.best_cost`` as the true shared evaluation.  With
+    ``penalty=None`` behaviour is bit-for-bit unchanged.  Keeping all three
+    extra arguments keyword-only preserves the frozen public signature.
     """
 
     resolved = resolve_params(params)
@@ -201,7 +206,10 @@ def solve_from(
         "warm_start": bool(initial_solution is not None),
     }
 
-    best_total = float(initial_total)
+    current_penalty = float(penalty.value()) if penalty is not None else 0.0
+    best_penalty = current_penalty
+    best_objective = float(initial_total) + current_penalty
+    current_objective = best_objective
     best_hv = int(initial_hv)
     best_placements = list(solution.placements)
     first_feasible_time: float | None = None
@@ -255,6 +263,7 @@ def solve_from(
                 n_moves=clamped_moves,
                 target_accept=float(resolved["t0_accept"]),
                 move_sampler=_sampler,
+                penalty=penalty,
             )
         else:
             calibration = CalibrationResult(
@@ -319,10 +328,10 @@ def solve_from(
                 "evaluations": float(counter.total),
                 "elapsed_s": float(budget.elapsed_s),
                 "temperature": float(temperature),
-                "current_cost": float(current_total),
-                "best_cost": float(best_total),
+                "current_cost": float(current_objective),
+                "best_cost": float(best_objective),
                 "best_hv": float(best_hv),
-                "best_soft": float(best_total - context.hard_weight * best_hv),
+                "best_soft": float(best_objective - context.hard_weight * best_hv),
                 "acceptance_rate": acceptance_rate(step_accepted, step_proposed),
             }
         )
@@ -332,21 +341,25 @@ def solve_from(
     def emit() -> bool:
         if callback is None:
             return True
+        extra: dict[str, float] = {
+            "temperature": float(temperature),
+            "acceptance_rate": float(acceptance_rate(accepted_in_step, proposed_in_step)),
+            "reheats": float(reheats),
+            "progress": float(_progress_fraction(resolved, counter, iteration, budget, t0, t_min, temperature, schedule)),
+        }
+        if penalty is not None:
+            extra["penalty"] = float(current_penalty)
+            extra["penalty_included"] = 1.0
         event = ProgressEvent(
             algorithm="sa",
             step=int(iteration),
             elapsed_s=float(budget.elapsed_s),
             evaluations=int(counter.total),
-            best_cost=float(best_total),
+            best_cost=float(best_objective),
             best_hv=int(best_hv),
-            best_soft=float(best_total - context.hard_weight * best_hv),
-            current_cost=float(current_total),
-            extra={
-                "temperature": float(temperature),
-                "acceptance_rate": float(acceptance_rate(accepted_in_step, proposed_in_step)),
-                "reheats": float(reheats),
-                "progress": float(_progress_fraction(resolved, counter, iteration, budget, t0, t_min, temperature, schedule)),
-            },
+            best_soft=float(best_objective - context.hard_weight * best_hv),
+            current_cost=float(current_objective),
+            extra=extra,
         )
         return callback(event) is not False
 
@@ -360,7 +373,7 @@ def solve_from(
     while stop_reason is None:
         accepted_in_step = 0
         proposed_in_step = 0
-        best_before_step = best_total
+        best_before_step = best_objective
         for _ in range(moves_per_temp):
             stop_reason = _stop_before_proposal(resolved, counter, iteration, budget)
             if stop_reason is not None:
@@ -386,8 +399,12 @@ def solve_from(
             iteration += 1
             proposed_in_step += 1
             evaluated_total += 1
+            penalty_delta = (
+                float(penalty.delta(problem, solution, move)) if penalty is not None else 0.0
+            )
+            objective_delta = float(result.d_total) + penalty_delta
             hard_increasing = result.d_hv > 0
-            worsening = result.d_total > 1e-12
+            worsening = objective_delta > 1e-12
             if worsening:
                 worsening_proposed += 1
             if post_feasible:
@@ -397,7 +414,7 @@ def solve_from(
                 else:
                     post_feasible_other_proposals += 1
 
-            accept = _metropolis_accept(result.d_total, temperature, streams["accept"])
+            accept = _metropolis_accept(objective_delta, temperature, streams["accept"])
             if not accept:
                 if _debug_check_conflicts:
                     timing["conflict_refresh"] += _assert_conflict_cache(
@@ -407,14 +424,18 @@ def solve_from(
 
             apply_started = perf_counter()
             apply_move_inplace(problem, solution, move)
+            if penalty is not None:
+                penalty.apply(problem, solution, move)
+                current_penalty = float(penalty.value())
             timing["apply"] += perf_counter() - apply_started
             current_total, current_hv = result.new_total, result.new_hv
+            current_objective = float(current_total) + current_penalty
             accepted_in_step += 1
             accepted_total += 1
             if worsening:
                 worsening_accepted += 1
                 selector.stats["worsening_accepted"][move.kind] += 1
-            elif result.d_total < -1e-12:
+            elif objective_delta < -1e-12:
                 selector.stats["improving"][move.kind] += 1
             selector.stats["accepted"][move.kind] += 1
             if post_feasible:
@@ -435,8 +456,9 @@ def solve_from(
             if current_hv == 0 and first_feasible_time is None:
                 first_feasible_time = budget.elapsed_s
                 first_feasible_evals = counter.total
-            if current_total < best_total - 1e-12:
-                best_total = float(current_total)
+            if current_objective < best_objective - 1e-12:
+                best_objective = float(current_objective)
+                best_penalty = float(current_penalty)
                 best_hv = int(current_hv)
                 best_placements = list(solution.placements)
 
@@ -486,7 +508,7 @@ def solve_from(
         progress = _progress_fraction(
             resolved, counter, iteration, budget, t0, t_min, temperature, schedule
         )
-        if best_total < best_before_step - 1e-12:
+        if best_objective < best_before_step - 1e-12:
             steps_since_improvement = 0
         else:
             steps_since_improvement += 1
@@ -583,6 +605,9 @@ def solve_from(
             else 0.0
         ),
     }
+    if penalty is not None:
+        extra["penalty_included"] = True
+        extra["penalty"] = float(best_penalty)
     return SolveResult(
         algorithm="sa",
         best_solution=best_solution,
