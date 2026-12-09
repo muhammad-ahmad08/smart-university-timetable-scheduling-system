@@ -182,6 +182,11 @@ def analyze_results(
     results_path = Path(results_dir)
     results = load_results(results_path / "results.csv")
     repair = load_repair_results(results_path / "repair_results.csv")
+    verification = None
+    if not skip_verify:
+        from timetabler.experiments.integrity import verify_results
+
+        verification = verify_results(results_path).as_dict()
     if not results.empty:
         results = _update_derived(results_path, results)
     manifest_payload: dict[str, Any] | None = None
@@ -256,15 +261,6 @@ def analyze_results(
         missing_experiments=missing,
     )
     write_summary(results_path, numbers, report)
-
-    verification: dict[str, Any] | None = None
-    if not skip_verify:
-        try:
-            from timetabler.experiments.integrity import verify_results
-
-            verification = verify_results(results_path)
-        except ImportError:
-            verification = None
 
     return {
         "results": results,

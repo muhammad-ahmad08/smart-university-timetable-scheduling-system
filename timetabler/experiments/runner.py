@@ -58,6 +58,7 @@ class RunSummary:
     planned_by_experiment: dict[str, int] = field(default_factory=dict)
     estimated_sequential_s: float = 0.0
     worker_pids: set[int] = field(default_factory=set)
+    planned_task_ids: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +72,7 @@ class RunSummary:
             "dry_run": self.dry_run,
             "planned_by_experiment": dict(self.planned_by_experiment),
             "estimated_sequential_s": self.estimated_sequential_s,
+            "planned_task_ids": list(self.planned_task_ids),
         }
 
 
@@ -348,6 +350,7 @@ def run_suite(
             dry_run=True,
             planned_by_experiment=plan["counts"],
             estimated_sequential_s=plan["sequential_s"],
+            planned_task_ids=tuple([spec.run_id for spec in solve_specs] + [scenario.task_id for scenario in scenarios]),
         )
 
     if not allow_dirty and not smoke:
