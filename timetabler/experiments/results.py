@@ -42,6 +42,17 @@ _NON_NUMERIC_RESULT_COLUMNS = {
 }
 _BOOLEAN_RESULT_COLUMNS = ("feasible", "deterministic", "verified", "stress")
 
+_NON_NUMERIC_REPAIR_COLUMNS = {
+    "kind",
+    "scope",
+    "entity_id",
+    "strategy",
+    "status",
+    "affected_events",
+    "run_id",
+}
+_BOOLEAN_REPAIR_COLUMNS = ("feasible", "deterministic")
+
 RESULT_COLUMNS: tuple[str, ...] = (
     "run_id", "experiment", "config_key", "factor", "level", "algorithm",
     "dataset_id", "scale", "seed", "budget_mode", "time_budget_s",
@@ -259,7 +270,17 @@ def load_results(path: Path) -> pd.DataFrame:
 
 def load_repair_results(path: Path) -> pd.DataFrame:
     rows = _read_rows(path, REPAIR_COLUMNS)
-    return pd.DataFrame(rows, columns=list(REPAIR_COLUMNS))
+    frame = pd.DataFrame(rows, columns=list(REPAIR_COLUMNS))
+    for column in REPAIR_COLUMNS:
+        if column in _NON_NUMERIC_REPAIR_COLUMNS:
+            continue
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    for column in _BOOLEAN_REPAIR_COLUMNS:
+        if column in frame:
+            frame[column] = frame[column].map(
+                lambda value: str(value).strip().lower() in {"true", "1"}
+            )
+    return frame
 
 
 def load_failures(path: Path) -> pd.DataFrame:

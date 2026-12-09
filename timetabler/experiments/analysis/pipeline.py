@@ -1,0 +1,281 @@
+"""Analysis pipeline: derived columns, tables, figures and summary."""
+
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from timetabler.constraints import evaluate
+from timetabler.data import load_dataset
+from timetabler.experiments import registry
+from timetabler.experiments.analysis import diagnosis as diagnosis_module
+from timetabler.experiments.analysis.curves import best_known_soft, time_to_5pct
+from timetabler.experiments.analysis.figures import build_all_figures, write_figure
+from timetabler.experiments.analysis.summary import (
+    build_analysis_report,
+    build_numbers,
+    write_summary,
+)
+from timetabler.experiments.analysis.tables import build_all_tables, write_table
+from timetabler.experiments.fairness import fairness_summary, teacher_fairness
+from timetabler.experiments.results import load_repair_results, load_results, write_results
+from timetabler.experiments.style import caption
+from timetabler.model import build_problem, verify
+
+
+def _history_rows(path: Path) -> list[dict[str, float]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, float]] = []
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            parsed: dict[str, float] = {}
+            for key, value in row.items():
+                try:
+                    parsed[key] = float(value)
+                except (TypeError, ValueError):
+                    continue
+            rows.append(parsed)
+    return rows
+
+
+def _update_derived(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
+    if results.empty:
+        return results
+    best = best_known_soft(results.to_dict("records"))
+    runs_dir = results_path / "runs"
+    for index, row in results.iterrows():
+        key = (row.get("dataset_id"), row.get("budget_mode"))
+        known = best.get(key)
+        if known is None:
+            continue
+        history_path = runs_dir / f"{row['run_id']}.history.csv"
+        history = _history_rows(history_path)
+        derived = time_to_5pct(history, known)
+        results.at[index, "time_to_5pct_s"] = derived["time_to_5pct_s"]
+        results.at[index, "evals_to_5pct"] = derived["evals_to_5pct"]
+    write_results(results_path / "results.csv", results)
+    return results
+
+
+def _record_and_problem(results_path: Path, run_id: str):
+    record_path = results_path / "runs" / f"{run_id}.json"
+    if not record_path.is_file():
+        return None, None
+    record = registry.RunRecord(**json.loads(record_path.read_text(encoding="utf-8")))
+    snapshot = results_path / "runs" / "datasets" / record.dataset_fingerprint
+    dataset, report = load_dataset(snapshot)
+    if dataset is None:
+        return record, None
+    problem = build_problem(dataset)
+    try:
+        _, solution = registry.load_run(run_id, problem, results_path / "runs")
+    except ValueError:
+        return record, None
+    return record, (problem, solution)
+
+
+def _fairness_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
+    columns = ["algorithm", "group_kind", "group", "n", "mean_penalty", "gini", "max_mean_ratio"]
+    if results.empty:
+        return pd.DataFrame(columns=columns)
+    e1 = results[(results["experiment"] == "e1") & (results["feasible"] == True)]  # noqa: E712
+    rows: list[dict[str, Any]] = []
+    for row in e1.itertuples():
+        _record, loaded = _record_and_problem(results_path, row.run_id)
+        if loaded is None:
+            continue
+        problem, solution = loaded
+        frame = teacher_fairness(problem, solution, evaluate(problem, solution))
+        summary = fairness_summary(frame)
+        for kind, key in (("by_rank", "rank"), ("by_employment", "employment")):
+            for group_name, stats in summary.get(kind, {}).items():
+                rows.append(
+                    {
+                        "algorithm": row.algorithm,
+                        "group_kind": key,
+                        "group": group_name,
+                        "n": stats["n"],
+                        "mean_penalty": stats["mean"],
+                        "gini": stats["gini"],
+                        "max_mean_ratio": stats["max_mean_ratio"],
+                    }
+                )
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    frame = pd.DataFrame(rows)
+    return (
+        frame.groupby(["algorithm", "group_kind", "group"], sort=True)
+        .agg(
+            n=("n", "sum"),
+            mean_penalty=("mean_penalty", "mean"),
+            gini=("gini", "mean"),
+            max_mean_ratio=("max_mean_ratio", "mean"),
+        )
+        .reset_index()
+        .reindex(columns=columns)
+    )
+
+
+def _diagnosis_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
+    columns = [
+        "run_id", "event_id", "teacher_id", "shared_elective", "is_lab_block",
+        "domain_size", "teacher_availability_ratio", "suitable_rooms", "category",
+    ]
+    if results.empty:
+        return pd.DataFrame(columns=columns)
+    stress = results[(results["stress"] == True) & (results["hard_violations"] > 0)]  # noqa: E712
+    rows: list[dict[str, Any]] = []
+    for row in stress.itertuples():
+        _record, loaded = _record_and_problem(results_path, row.run_id)
+        if loaded is None:
+            continue
+        problem, solution = loaded
+        report = verify(problem, solution)
+        event_ids: set[str] = set()
+        for violation in report.violations:
+            event_ids.update(violation.event_ids)
+        for event_id in sorted(event_ids):
+            if event_id not in problem.event_by_id:
+                continue
+            features = diagnosis_module.diagnose_event(problem, event_id)
+            features["run_id"] = row.run_id
+            rows.append(features)
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _histories(results_path: Path, results: pd.DataFrame) -> dict[str, list[list[dict[str, float]]]]:
+    histories: dict[str, list[list[dict[str, float]]]] = {"ga": [], "sa": []}
+    if results.empty:
+        return histories
+    e1 = results[(results["experiment"] == "e1") & (results["budget_mode"] == "time")]
+    for row in e1.itertuples():
+        history = _history_rows(results_path / "runs" / f"{row.run_id}.history.csv")
+        if history:
+            histories.setdefault(row.algorithm, []).append(history)
+    return histories
+
+
+def _caption_text(name: str, manifest_payload: dict[str, Any] | None, n: int) -> str:
+    commit = (manifest_payload or {}).get("git_commit") or "unknown"
+    return caption(
+        experiment=name,
+        dataset="base/scaled_50/scaled_150",
+        seeds="0-9 (E5 0-4, E8 0-2, E9 0-19)",
+        budget="time and evaluations budgets from manifest",
+        n=n,
+        commit=str(commit),
+    )
+
+
+def analyze_results(
+    results_dir: str | Path = "results",
+    *,
+    skip_verify: bool = False,
+) -> dict[str, Any]:
+    """Build every derived output supported by the available result files."""
+
+    results_path = Path(results_dir)
+    results = load_results(results_path / "results.csv")
+    repair = load_repair_results(results_path / "repair_results.csv")
+    if not results.empty:
+        results = _update_derived(results_path, results)
+    manifest_payload: dict[str, Any] | None = None
+    manifest_path = results_path / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest_payload = None
+
+    fairness = _fairness_table(results_path, results)
+    diagnosis = _diagnosis_table(results_path, results)
+    if not diagnosis.empty:
+        (results_path / "tables").mkdir(parents=True, exist_ok=True)
+        diagnosis.to_csv(results_path / "tables" / "diagnosis.csv", index=False)
+
+    tables = build_all_tables(
+        results,
+        repair,
+        manifest_payload,
+        fairness=fairness,
+        diagnosis=diagnosis,
+    )
+    captions_path = results_path / "captions.md"
+    if captions_path.exists():
+        captions_path.unlink()
+    for name, frame in tables.items():
+        write_table(
+            frame,
+            name,
+            results_path / "tables",
+            caption_text=_caption_text(name, manifest_payload, len(results)),
+        )
+
+    figures = build_all_figures(
+        results,
+        repair,
+        histories=_histories(results_path, results),
+        fairness=fairness,
+        diagnosis=diagnosis,
+        manifest_payload=manifest_payload,
+    )
+    for name, figure in figures.items():
+        write_figure(
+            figure,
+            name,
+            results_path / "figures",
+            caption_text=_caption_text(name, manifest_payload, len(results)),
+        )
+
+    numbers = build_numbers(results, repair, manifest_payload=manifest_payload)
+    censored: list[str] = []
+    excluded: list[str] = []
+    if not results.empty:
+        censored = results.loc[results["time_to_5pct_s"].isna(), "run_id"].astype(str).tolist()
+        excluded = results.loc[results["deterministic"] == False, "run_id"].astype(str).tolist()  # noqa: E712
+    mixed_hashes = False
+    if "solver_code_hash" in results and not results.empty:
+        mixed_hashes = results["solver_code_hash"].nunique(dropna=True) > 1
+    expected = {"e1", "e4", "e5", "e7", "e8", "e9"}
+    present = set(results["experiment"].unique()) if not results.empty else set()
+    if not repair.empty:
+        present.add("e9")
+    missing = sorted(expected - present)
+    report = build_analysis_report(
+        results,
+        repair,
+        manifest_payload=manifest_payload,
+        censored=censored,
+        excluded=excluded,
+        mixed_hashes=mixed_hashes,
+        missing_experiments=missing,
+    )
+    write_summary(results_path, numbers, report)
+
+    verification: dict[str, Any] | None = None
+    if not skip_verify:
+        try:
+            from timetabler.experiments.integrity import verify_results
+
+            verification = verify_results(results_path)
+        except ImportError:
+            verification = None
+
+    return {
+        "results": results,
+        "repair": repair,
+        "fairness": fairness,
+        "diagnosis": diagnosis,
+        "tables": tables,
+        "figures": figures,
+        "numbers": numbers,
+        "verification": verification,
+    }
+
+
+__all__ = ["analyze_results"]

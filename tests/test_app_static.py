@@ -49,8 +49,11 @@ def test_only_audited_grid_renderer_uses_unsafe_html() -> None:
 
 def test_timetabler_core_does_not_import_app_dependencies() -> None:
     forbidden = {"streamlit", "plotly", "matplotlib"}
+    allowed = {(ROOT / "timetabler/experiments/analysis/figures.py").resolve()}
     violations = []
     for path in sorted((ROOT / "timetabler").rglob("*.py")):
+        if path.resolve() in allowed:
+            continue
         for line, module in _imports(path):
             if module.split(".", 1)[0] in forbidden:
                 violations.append(f"{path}:{line} imports {module}")
