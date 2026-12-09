@@ -212,15 +212,25 @@ def save_run(
     dataset_id: str,
     weights_profile: str,
     runs_dir: Path | None = None,
+    run_id: str | None = None,
+    extra: dict | None = None,
 ) -> RunRecord:
-    """Persist a finished GA/SA run and return its record."""
+    """Persist a finished GA/SA run and return its record.
+
+    ``run_id`` and ``extra`` are additive Spec 7 hooks: experiments need
+    deterministic ids for resume and metadata that is not part of the solver's
+    own ``result.extra``.  Omitting both keeps the original Spec 6 behaviour.
+    """
 
     runs_dir = Path(runs_dir) if runs_dir is not None else DEFAULT_RUNS_DIR
     run_problem = problem
     snapshot = problem_dataset(run_problem)
     fingerprint = dataset_fingerprint(snapshot)
     history = history_sample(list(result.history), HISTORY_LIMIT)
-    run_id = _make_run_id(result.algorithm, result.seed, fingerprint)
+    run_id = run_id or _make_run_id(result.algorithm, result.seed, fingerprint)
+    merged_extra = _json_safe(result.extra)
+    if extra:
+        merged_extra.update(_json_safe(extra))
     record = RunRecord(
         run_id=run_id,
         created_at=datetime.now(timezone.utc).isoformat(),
@@ -242,7 +252,7 @@ def save_run(
             "is_feasible": bool(result.verification.is_feasible),
             "hard_violations": int(result.verification.hard_violations),
         },
-        extra=_json_safe(result.extra),
+        extra=merged_extra,
     )
     save_dataset_snapshot(snapshot, runs_dir=runs_dir)
     _write_record(record, history, runs_dir)
@@ -280,6 +290,8 @@ def save_repair_run(
     weights_profile: str,
     source: str = "repair",
     runs_dir: Path | None = None,
+    run_id: str | None = None,
+    extra: dict | None = None,
 ) -> RunRecord:
     """Persist a Spec 5 repair/full-resolve result.
 
@@ -313,7 +325,12 @@ def save_repair_run(
         "evals_to_first_feasible": None,
         "deterministic": bool(result.deterministic),
     }
-    run_id = _make_run_id(algorithm, result.seed, fingerprint)
+    run_id = run_id or _make_run_id(algorithm, result.seed, fingerprint)
+    repair_extra = _json_safe(
+        {"status": result.status, "level": result.level_reached, "stats": result.stats, "warnings": result.warnings}
+    )
+    if extra:
+        repair_extra.update(_json_safe(extra))
     record = RunRecord(
         run_id=run_id,
         created_at=datetime.now(timezone.utc).isoformat(),
@@ -335,7 +352,7 @@ def save_repair_run(
             "is_feasible": bool(result.feasible),
             "hard_violations": int(result.verification.hard_violations) if result.verification else int(cost.hard_violations),
         },
-        extra=_json_safe({"status": result.status, "level": result.level_reached, "stats": result.stats, "warnings": result.warnings}),
+        extra=repair_extra,
     )
     save_dataset_snapshot(snapshot, runs_dir=runs_dir)
     _write_record(record, [], runs_dir)

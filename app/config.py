@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from timetabler.experiments import ALGORITHM_COLORS, PALETTE
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 DEFAULT_RUNS_DIR = Path(os.environ.get("TIMETABLER_RUNS_DIR", str(REPO_ROOT / "runs")))
@@ -33,16 +35,6 @@ DATASET_FILES = (
     "config.json",
 )
 
-PALETTE = {
-    "lecture": "#1f6f8b",
-    "lab": "#b05a2a",
-    "clash": "#b3261e",
-    "friday_break": "#e8eef2",
-    "reserved": "#f4ead5",
-    "blocked": "#eeeeee",
-    "closed": "#f7dede",
-    "context": "#6b7280",
-}
 # Colour-blind-safe pair with a documented WCAG contrast ratio above 4.5:1
 # against white for text labels; the UI also prints a text label for each kind.
 CONTRAST_NOTES = {

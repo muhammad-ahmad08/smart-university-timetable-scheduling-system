@@ -12,6 +12,7 @@ RANDOM_MODULES = (
     ROOT / "timetabler/constraints",
     ROOT / "timetabler/solvers",
     ROOT / "timetabler/repair",
+    ROOT / "timetabler/experiments",
 )
 ALLOWED_RANDOM_CALLS = {"Random", "default_rng", "Generator", "SeedSequence"}
 

@@ -121,3 +121,30 @@ def test_fairness_summary_group_sums(tiny_problem) -> None:
     assert summary["overall"]["n"] == len(tiny_problem.teacher_ids)
     assert set(summary["by_rank"]) == {str(teacher.rank) for teacher in tiny_problem.dataset.teachers.values()}
     assert len(frame) == len(tiny_problem.teacher_ids)
+
+
+def test_save_run_accepts_deterministic_id_and_extra(tiny_problem, tmp_path: Path) -> None:
+    result = solve(tiny_problem, {"population": 4, "max_evaluations": 8}, seed=3)
+    record = save_run(
+        tiny_problem,
+        result,
+        source="experiment",
+        dataset_id="tiny",
+        weights_profile="balanced",
+        runs_dir=tmp_path,
+        run_id="exp-e1-ga-default-time60-tiny-s3",
+        extra={"experiment": "e1", "config_key": "default-time60-tiny"},
+    )
+    assert record.run_id == "exp-e1-ga-default-time60-tiny-s3"
+    assert record.extra["experiment"] == "e1"
+    assert (tmp_path / f"{record.run_id}.json").is_file()
+    assert (tmp_path / f"{record.run_id}.history.csv").is_file()
+
+
+def test_shared_palette_matches_app_config() -> None:
+    from app.config import ALGORITHM_COLORS, PALETTE
+    from timetabler.experiments.style import ALGORITHM_COLORS as STYLE_ALGORITHM_COLORS
+    from timetabler.experiments.style import PALETTE as STYLE_PALETTE
+
+    assert ALGORITHM_COLORS == STYLE_ALGORITHM_COLORS
+    assert PALETTE == STYLE_PALETTE

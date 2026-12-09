@@ -81,3 +81,23 @@ def test_solvers_use_only_public_model_and_constraint_apis() -> None:
             if node.module.startswith("timetabler.model.") or node.module.startswith("timetabler.constraints."):
                 violations.append(f"{path}:{node.lineno} deep-imports {node.module}")
     assert not violations, "solver deep imports found:\n" + "\n".join(violations)
+
+
+def test_scipy_is_confined_to_experiment_statistics() -> None:
+    """PRD allows scipy only for statistical tests in one analysis module."""
+
+    allowed = (PACKAGE_ROOT / "experiments" / "analysis" / "stats.py").resolve()
+    violations: list[str] = []
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        if path.resolve() == allowed:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            if any(_top_level(module) == "scipy" for module in modules):
+                violations.append(f"{path}:{node.lineno} imports scipy")
+    assert not violations, "scipy must only be imported by analysis/stats.py:\n" + "\n".join(violations)

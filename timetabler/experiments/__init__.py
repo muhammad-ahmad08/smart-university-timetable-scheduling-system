@@ -15,8 +15,13 @@ from .registry import (
     save_repair_run,
     save_run,
 )
+from .style import ALGORITHM_COLORS, ALGORITHM_LINESTYLES, ALGORITHM_MARKERS, PALETTE
 
 __all__ = [
+    "ALGORITHM_COLORS",
+    "ALGORITHM_LINESTYLES",
+    "ALGORITHM_MARKERS",
+    "PALETTE",
     "RunRecord",
     "dataset_fingerprint",
     "fairness_summary",
