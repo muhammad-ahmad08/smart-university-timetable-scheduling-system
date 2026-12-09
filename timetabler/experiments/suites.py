@@ -371,6 +371,50 @@ def e9_scenarios() -> list[ScenarioSpec]:
     return scenarios
 
 
+def smoke_specs() -> list[RunSpec]:
+    """Tiny end-to-end plan: scaled_50, two seeds, 3 s / 2,000 evaluations."""
+
+    specs: list[RunSpec] = []
+    time_spec = time_budget(3.0)
+    eval_spec = evals_budget(2000)
+    for budget in (time_spec, eval_spec):
+        for algorithm in ("ga", "sa"):
+            for seed in (0, 1):
+                specs.append(
+                    _spec(
+                        "e1",
+                        f"default-{_mode_key(budget)}-scaled_50",
+                        algorithm,
+                        "scaled_50",
+                        seed,
+                        budget,
+                    )
+                )
+    stress_budget = time_budget(1.0)
+    for algorithm in ("ga", "sa"):
+        specs.append(
+            _spec(
+                "e7",
+                f"stress-{_mode_key(stress_budget)}-scaled_50",
+                algorithm,
+                "scaled_50",
+                0,
+                stress_budget,
+                stress=True,
+            )
+        )
+    return specs
+
+
+def smoke_baseline_run_id() -> str:
+    return f"exp-e1-sa-default-{_mode_key(evals_budget(2000))}-scaled_50-s0"
+
+
+def smoke_scenarios() -> list[ScenarioSpec]:
+    return e9_scenarios()[:2]
+
+
+
 def suite_specs(
     suite: str,
     *,
@@ -438,6 +482,9 @@ __all__ = [
     "e9_baseline_run_id",
     "e9_scenarios",
     "evals_budget",
+    "smoke_baseline_run_id",
+    "smoke_scenarios",
+    "smoke_specs",
     "suite_specs",
     "time_budget",
 ]
