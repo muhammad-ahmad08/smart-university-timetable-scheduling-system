@@ -74,6 +74,43 @@ print(report.is_valid, report.error_count, report.warn_count, report.info_count)
 structural and feasibility issue in one pass; `dataset` is `None` whenever the
 report contains an error.
 
+## Experiments and report assets (Spec 7)
+
+The reproducible experiment pipeline lives in `timetabler/experiments/`. It runs
+E1–E9, verifies every stored timetable independently, writes T0–T9 and F1–F9,
+and produces the report assets in one command:
+
+```bash
+python -m timetabler.experiments preflight --results-dir results
+python -m timetabler.experiments run --suite all --workers 4
+python -m timetabler.experiments verify-results --results-dir results
+python -m timetabler.experiments replay --n 3 --results-dir results
+python -m timetabler.experiments report-pack --results-dir results
+```
+
+Use `--dry-run` to print the per-experiment task counts and sequential estimate
+without running anything, and `--smoke` for a short end-to-end rehearsal into
+`results_smoke/`. A normal pass refuses to start on a dirty git tree or a changed
+solver hash unless `--allow-dirty` is passed. Progress is one line per run; a
+separate terminal can run `python -m timetabler.experiments status`.
+
+Outputs are written under the chosen results directory:
+
+```text
+results/
+├── results.csv, repair_results.csv, failures.csv
+├── manifest.json, preflight.json, numbers.json, captions.md
+├── analysis_report.md
+├── runs/                 # JSON records, history CSVs, dataset snapshots
+├── tables/               # T0–T9 as .csv, .md and .tex
+└── figures/              # F1–F9 as 300 dpi .png plus .json
+```
+
+`report-pack` copies the tables, figures, captions, numbers and report into
+`results/report/`; add `--archive-runs` to include the raw records as a ZIP.
+The real pass is deliberately not run until the advisor meeting; the decision
+log records the provisional choices and the measured X8 stress calibration.
+
 ## Tests
 
 ```bash
@@ -103,6 +140,10 @@ The tests cover:
 - Spec 6 event penalty explanations, JSON run registry/fingerprints, fairness,
   upload safety, solver controller, grid exports, static security guards and
   Streamlit page smoke tests.
+- Spec 7 suite definitions/counts, statistics against scipy/hand calculations,
+  result schemas, tables/figures/report assets, dry-run determinism, resume and
+  retry, independent `verify-results`, deterministic `replay`, tampered-placement
+  detection, preflight and the slow end-to-end smoke pipeline.
 
 The 60-second base integration test is marked `slow`:
 

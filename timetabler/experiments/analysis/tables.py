@@ -116,8 +116,11 @@ def table_t1(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = No
     ]
     if results.empty:
         return _empty(columns)
+    e1 = results[results["experiment"] == "e1"]
+    if e1.empty:
+        return _empty(columns)
     rows = []
-    for (algorithm, mode), group in results.groupby(["algorithm", "budget_mode"], sort=True):
+    for (algorithm, mode), group in e1.groupby(["algorithm", "budget_mode"], sort=True):
         feasible = group[group["feasible"]]
         soft = feasible["soft_total"].astype(float) if not feasible.empty else pd.Series(dtype=float)
         stats = summarize(soft.tolist())
@@ -149,7 +152,8 @@ def table_t1(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = No
 def _iqr(values: pd.Series) -> tuple[float, float, float]:
     clean = values.dropna().astype(float)
     if clean.empty:
-        return (0.0, 0.0, 0.0)
+        nan = float("nan")
+        return (nan, nan, nan)
     return (float(clean.median()), float(clean.quantile(0.25)), float(clean.quantile(0.75)))
 
 
@@ -162,8 +166,11 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
     ]
     if results.empty:
         return _empty(columns)
+    selected = results[results["experiment"].isin(["e1", "e3"])]
+    if selected.empty:
+        return _empty(columns)
     rows = []
-    for (algorithm, mode), group in results.groupby(["algorithm", "budget_mode"], sort=True):
+    for (algorithm, mode), group in selected.groupby(["algorithm", "budget_mode"], sort=True):
         time_first = _iqr(group["time_to_first_feasible_s"])
         time_5 = _iqr(group["time_to_5pct_s"])
         rows.append(
@@ -205,12 +212,15 @@ def table_t3(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = No
     ]
     if results.empty:
         return _empty(columns)
+    e4 = results[results["experiment"] == "e4"]
+    if e4.empty:
+        return _empty(columns)
     events = {
         key: value.get("events")
         for key, value in ((manifest_payload or {}).get("datasets") or {}).items()
     }
     rows = []
-    for (dataset_id, algorithm), group in results.groupby(["dataset_id", "algorithm"], sort=True):
+    for (dataset_id, algorithm), group in e4.groupby(["dataset_id", "algorithm"], sort=True):
         runtime = summarize(group["runtime_s"].astype(float).tolist())
         per_eval = group["runtime_s"].astype(float) / group["evaluations"].astype(float).clip(lower=1)
         rows.append(

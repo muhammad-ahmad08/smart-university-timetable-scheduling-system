@@ -14,7 +14,8 @@ import numpy as np
 import pandas as pd
 import plotly.tools
 
-from timetabler.experiments.analysis.curves import aggregate, align
+from timetabler.experiments.analysis.curves import aggregate, align, pareto_front
+from timetabler.experiments.analysis.stats import holm, mann_whitney
 from timetabler.experiments.style import (
     ALGORITHM_COLORS,
     ALGORITHM_LINESTYLES,
@@ -164,7 +165,17 @@ def figure_f5(results: pd.DataFrame):
         return _empty("F5 Robustness", "No E1 runs available")
     modes = sorted(e1["budget_mode"].unique())
     fig, axes = plt.subplots(1, len(modes), figsize=(5 * len(modes), 3.8), squeeze=False)
-    for axis, mode in zip(axes[0], modes):
+    pvalues: list[float] = []
+    results: list[dict[str, float]] = []
+    for mode in modes:
+        frame = e1[e1["budget_mode"] == mode]
+        ga = frame[frame["algorithm"] == "ga"]["total_cost"].astype(float).tolist()
+        sa = frame[frame["algorithm"] == "sa"]["total_cost"].astype(float).tolist()
+        test = mann_whitney(ga, sa)
+        pvalues.append(test["p"])
+        results.append(test)
+    adjusted = holm(pvalues)
+    for axis, mode, test, p_holm in zip(axes[0], modes, results, adjusted):
         frame = e1[e1["budget_mode"] == mode]
         data = [
             frame[frame["algorithm"] == algorithm]["total_cost"].astype(float).tolist()
@@ -176,6 +187,14 @@ def figure_f5(results: pd.DataFrame):
             patch.set_alpha(0.55)
         axis.set_title(f"F5 {mode} budget")
         axis.set_ylabel("total cost")
+        axis.text(
+            0.02,
+            0.98,
+            f"Holm p={p_holm:.3g}\nCliff's d={test['cliffs_delta']:.2f} ({test['magnitude']})",
+            transform=axis.transAxes,
+            va="top",
+            fontsize=8,
+        )
     fig.tight_layout()
     return fig
 
@@ -212,18 +231,40 @@ def figure_f7(results: pd.DataFrame):
     e8 = results[results["experiment"] == "e8"] if not results.empty else results
     if e8 is None or e8.empty:
         return _empty("F7 Trade-off", "No E8 runs available")
-    fig, ax = plt.subplots(figsize=(6, 4))
-    ax.scatter(
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    points = list(zip(e8["student_score"].astype(float), e8["teacher_score"].astype(float)))
+    axes[0].scatter(
         e8["student_score"],
         e8["teacher_score"],
         color=ALGORITHM_COLORS["sa"],
         marker=ALGORITHM_MARKERS["sa"],
         label="SA weight configs",
     )
-    ax.set_xlabel("student score (normalised)")
-    ax.set_ylabel("teacher score (normalised)")
-    ax.set_title("F7 student vs teacher trade-off")
-    ax.legend()
+    front = pareto_front(points, minimize=(True, True))
+    if front:
+        ordered = sorted((points[index] for index in front), key=lambda pair: pair[0])
+        axes[0].plot(
+            [point[0] for point in ordered],
+            [point[1] for point in ordered],
+            color=ALGORITHM_COLORS["ga"],
+            linestyle=ALGORITHM_LINESTYLES["ga"],
+            marker=ALGORITHM_MARKERS["ga"],
+            label="Pareto front",
+        )
+    axes[0].set_xlabel("student score (normalised)")
+    axes[0].set_ylabel("teacher score (normalised)")
+    axes[0].set_title("F7 student vs teacher trade-off")
+    axes[0].legend()
+    axes[1].scatter(
+        e8["s1"],
+        e8["s6"],
+        color=ALGORITHM_COLORS["sa"],
+        marker=ALGORITHM_MARKERS["sa"],
+    )
+    axes[1].set_xlabel("S1 mean (normalised)")
+    axes[1].set_ylabel("S6 mean (normalised)")
+    axes[1].set_title("F7 S1 vs S6")
+    fig.tight_layout()
     return fig
 
 

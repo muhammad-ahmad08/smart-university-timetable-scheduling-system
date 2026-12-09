@@ -5,3 +5,6 @@ __pycache__/
 runs/
 *.egg-info/
 profiling/
+results/
+results_smoke/
+results_calibration/

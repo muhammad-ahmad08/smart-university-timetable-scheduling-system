@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import json
 import random
 import sys
 import time
@@ -121,7 +122,7 @@ def _estimated_seconds(spec: RunSpec) -> float:
     if spec.budget.mode == "time":
         return float(spec.budget.time_s or 0.0)
     evaluations = float(spec.budget.evals or 0)
-    per_eval = 0.0065 if spec.algorithm == "ga" else 0.0006
+    per_eval = 0.0021 if spec.algorithm == "ga" else 0.00077
     return evaluations * per_eval
 
 
@@ -135,7 +136,7 @@ def estimate_plan(specs: Sequence[RunSpec], scenarios: Sequence[ScenarioSpec], *
         seconds += _estimated_seconds(spec)
     if scenarios:
         counts["e9"] = len(scenarios)
-        seconds += len(scenarios) * (1.0 + 2.0 * resolve_evals * 0.0006)
+        seconds += len(scenarios) * (1.0 + 2.0 * resolve_evals * 0.0008)
     counts["total"] = sum(counts.values())
     return {"counts": counts, "sequential_s": seconds}
 
@@ -278,6 +279,13 @@ def _write_pass_manifest(
     dataset_ids: Sequence[str],
     command: str | None,
 ) -> None:
+    calibration = None
+    preflight_path = results_dir / "preflight.json"
+    if preflight_path.is_file():
+        try:
+            calibration = json.loads(preflight_path.read_text(encoding="utf-8")).get("calibration")
+        except (OSError, ValueError):
+            calibration = None
     payload = manifest.build_manifest(
         workers=workers,
         budgets={
@@ -290,6 +298,7 @@ def _write_pass_manifest(
         suite=suite,
         dataset_ids=dataset_ids,
         run_counts=plan["counts"],
+        calibration=calibration,
         command=command,
     )
     manifest.write_manifest(results_dir / "manifest.json", payload)

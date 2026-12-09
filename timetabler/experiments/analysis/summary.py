@@ -115,7 +115,8 @@ def build_analysis_report(
         lines.append("Missing experiments: " + ", ".join(sorted(missing_experiments)))
         lines.append("")
     if not results.empty:
-        for (algorithm, mode), group in results.groupby(["algorithm", "budget_mode"], sort=True):
+        e1 = results[results["experiment"] == "e1"]
+        for (algorithm, mode), group in e1.groupby(["algorithm", "budget_mode"], sort=True):
             feasible = group[group["feasible"]]
             soft = summarize(feasible["soft_total"].astype(float).tolist())
             lines.append(

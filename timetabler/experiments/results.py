@@ -272,7 +272,7 @@ def load_repair_results(path: Path) -> pd.DataFrame:
     rows = _read_rows(path, REPAIR_COLUMNS)
     frame = pd.DataFrame(rows, columns=list(REPAIR_COLUMNS))
     for column in REPAIR_COLUMNS:
-        if column in _NON_NUMERIC_REPAIR_COLUMNS:
+        if column in _NON_NUMERIC_REPAIR_COLUMNS or column in _BOOLEAN_REPAIR_COLUMNS:
             continue
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
     for column in _BOOLEAN_REPAIR_COLUMNS:

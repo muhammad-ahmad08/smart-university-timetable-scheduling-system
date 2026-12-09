@@ -642,3 +642,40 @@ only; no app dependency is imported by `timetabler/`.
 experiment outputs; it must reuse `dataset_fingerprint`, `save_run` with
 `source="experiment"`, and fairness helpers. The Analytics page reads the
 documented results path and degrades to an empty state until those assets exist.
+
+### 8.8 Spec 7 — experiments and report assets snapshot
+
+`timetabler/experiments/` now adds `suites.py`, `datasets.py`, `results.py`,
+`manifest.py`, `worker.py`, `runner.py`, `integrity.py`, `__main__.py` and the
+`analysis/` package (`stats`, `curves`, `diagnosis`, `tables`, `figures`,
+`summary`, `pipeline`). The frozen Spec 6 registry/fairness APIs are reused;
+`save_run`/`save_repair_run` gained only additive `run_id`/`extra` keyword
+arguments.
+
+**Frozen experiment API:** `run_suite(suite, *, workers, budget_s, eval_budget,
+seeds, results_dir, force, allow_dirty, smoke, analyze, retry_failed, dry_run,
+resolve_evals, stress_base_s, stress_scale_s, command) -> RunSummary`;
+`load_results`, `load_repair_results`, `load_failures`; `RunSpec`; `SEEDS`;
+`analyze_results(results_dir, skip_verify=False)`; `verify_results`, `replay`,
+`preflight`, `status_summary`, `report_pack`.
+
+**CLI:** `python -m timetabler.experiments {run, analyze, status, preflight,
+verify-results, replay, report-pack}`. A real pass is `preflight` then `run
+--suite all --workers N`, followed by `verify-results`, `replay --n 3` and
+`report-pack`. `--dry-run` prints 282 tasks and the calibrated estimate;
+`--smoke` writes 12 tasks/16 records into `results_smoke/`.
+
+**Integrity:** every record is reopened from its fingerprinted dataset snapshot,
+independently verified, and its stored hard/soft/total metrics are recomputed;
+mismatches make `verify-results` exit non-zero. `replay` re-runs deterministic
+evaluation-mode seeds and requires identical placements and history (excluding
+wall-clock `elapsed_s`). The smoke test proves tampered placements are detected.
+The E9 baseline is the existing E1 SA evals seed-0 run, not a duplicate.
+
+**Statistics and figures:** scipy is confined to `analysis/stats.py`;
+matplotlib/plotly are confined to `analysis/figures.py`, and neither is imported
+by `timetabler/experiments/__init__.py`. All algorithm colours/linestyles/markers
+come from `timetabler/experiments/style.py` (also re-exported by `app.config`).
+Table/figures write `.csv`/`.md`/`.tex` and 300 dpi `.png`/`.json` with captions.
+X1–X10 are provisional until the advisor meeting; X8 stress calibration and all
+measured deviations are in `docs/decisions.md` §13.

@@ -682,3 +682,97 @@ extraction, using a running uncompressed-byte cap; duplicate whitelisted
 basenames are rejected. Streamlit 1.68, Plotly 7.2 and Matplotlib 3.11 installed
 successfully in the available Python 3.14.4 environment; app dependencies remain
 outside `timetabler/`.
+
+---
+
+## 13. Spec 7 — experiments, statistics and report assets
+
+### 13.1 Provisional decisions (X1–X10)
+
+These defaults implement the corrected Spec 7 and remain **provisional until the
+advisor meeting**. They are recorded here so the real pass can be replayed and
+audited.
+
+| # | Decision | Implemented default | Why / how to change |
+| :--- | :--- | :--- | :--- |
+| X1 | Seed convention | `SEEDS = 0..9`; E5 uses 0–4, E8 0–2, E9 0–19 | Matches the suite counts in §5; change centrally in `suites.py`. |
+| X2 | Dataset ladder | `base`, `scaled_50`, `scaled_150` from the frozen generator | Gives three problem sizes for E4 without regenerating data. |
+| X3 | Budgets | `T=60 s`, `T_short=30 s`, `N=30,000` evaluations, E7 stress 5 s/10 s, E9 resolve 20,000 evaluations | Headline time-mode comparison plus an evaluation-mode control. |
+| X4 | GA/SA twins | Same datasets, seeds, budgets and weights in E1 | Any GA–SA difference is attributable to the solver, not inputs. |
+| X5 | E5 sensitivity | One-factor-at-a-time on the base dataset, E5 seeds 0–4 (100 runs) | Keeps the exploratory design interpretable at a fixed compute cost. |
+| X6 | E6 allocation | Time and evaluations modes on the base dataset | Separates statistical significance from budget-mode effects. |
+| X7 | E7 stress | Two stress configs: 5 s on `base`, 10 s on `scaled_150` | Produces both feasible and infeasible runs for T6/F6. |
+| X8 | Stress calibration | Final **base@5 s / scaled_150@10 s** after the measured attempt below | Infeasible runs do occur, so no tightening was applied. |
+| X9 | Report archive | `report-pack` copies assets only; `--archive-runs` adds a ZIP of `runs/` | Avoids duplicating dataset snapshots by default while keeping a one-flag archive option. |
+| X10 | Statistics | Two-sided alpha 0.05, Holm adjustment within each family, Cliff's delta with magnitude label, seeded percentile bootstrap (2,000 draws) for median differences | All inferential code is in `analysis/stats.py`; tests compare against scipy or hand-computed values. |
+
+Additional implementation decisions:
+
+- **E3 serial timing is inside the main plan.** Its six runs (`timing-serial`
+  config keys, seeds 0–2 for GA and SA) are counted (282 planned tasks total) and
+  are executed in stage 2 with `workers=1`, after every other stage. This keeps
+  the serial timing check honest without a separate command.
+- **E9 reuses the E1 SA evals seed-0 run as its baseline** instead of duplicating
+  it. `verify-results` and `analyze` assert that this baseline has
+  `hard_violations == 0`; if that ever fails, the pipeline reports it rather than
+  fabricating a baseline.
+- **Smoke mode** uses `scaled_50`, seeds 0–1, 3 s time budgets, 2,000 evaluations
+  and two E9 scenarios (12 solve tasks, 16 stored records). The eval budget was
+  raised from 1,000 to 2,000 because 1,000 produced an infeasible SA baseline in
+  rehearsal.
+- **Dry-run estimate calibration.** `estimate_plan` uses measured per-evaluation
+  costs (GA ≈2.1 ms, SA ≈0.77 ms) and an E9 resolve cost of ≈16 s; the corrected
+  dry-run estimate is **153 min sequential** (Spec 7 compute table: ≈162 min).
+- **Static-import boundary.** `matplotlib`/`plotly` are allowed only in
+  `timetabler/experiments/analysis/figures.py`; scipy only in
+  `analysis/stats.py`; `timetabler/experiments/__init__.py` does not import either.
+
+### 13.2 X8 stress calibration (measured before freeze)
+
+Command (12 short runs, four workers):
+
+```bash
+python -m timetabler.experiments run --suite e7 --seeds 0-2 --workers 4 \
+  --stress-base-s 5 --stress-scale-s 10 \
+  --results-dir results_calibration/attempt1 --allow-dirty --no-analyze
+```
+
+Measured 12/12 completed in 41.74 s (sequential estimate 90 s). Hard violations
+by config and seed:
+
+| Config | Algorithm | Seed 0 | Seed 1 | Seed 2 | Infeasible |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `stress-time5-base` | GA | 0 | 2 | 2 | 2/3 |
+| `stress-time5-base` | SA | 0 | 0 | 0 | 0/3 |
+| `stress-time10-scaled_150` | GA | 0 | 6 | 6 | 2/3 |
+| `stress-time10-scaled_150` | SA | 0 | 0 | 0 | 0/3 |
+
+In total **4 of 12** calibration runs were infeasible at the base@5 s and
+scaled_150@10 s settings, so the required evidence existed and no tightening
+attempt was needed. The final X8 choice is therefore these same budgets. Repair
+records from the stress runs are not counted in `results/`; calibration stayed in
+the git-ignored `results_calibration/` directory.
+
+### 13.3 Spec 7 test coverage and rehearsal snapshot
+
+The fast Spec 7 subset covers statistics against scipy/hand values, suite counts
+and unique run IDs, GA/SA twins, stage ordering, schemas/CSV round-trips,
+tables/figures/summary, dry-run determinism, resume/retry and static guards. The
+slow `tests/test_experiments_pipeline.py` runs the 12-task smoke pipeline end to
+end, verifies all 16 stored records, replays two deterministic evaluation runs,
+packs the report and proves that `verify-results` exits non-zero after a placement
+is tampered with.
+
+Final gate numbers after the complete implementation:
+
+- full suite: **224 passed in 398.72 s** (0:06:38); fast subset **219 tests**,
+  slow subset **5 tests**;
+- CLI smoke rehearsal: **12/12 tasks completed in 41.85 s**,
+  **16 records** independently verified, **2** deterministic runs replayed,
+  report pack written;
+- real-suite `--dry-run`: E1 40, E3 6, E4 40, E5 100, E7 40, E8 36, E9 20,
+  **282 tasks**, **153.0 min sequential** (≈2.55 h; Spec 7 table ≈2.7 h);
+- preflight calibration on the 8-core machine with 2 workers: serial
+  1083.2 evals/s, parallel 1052.5 evals/s, ratio 0.972 (no warning).
+
+The real 282-task pass is intentionally deferred until the advisor meeting.
