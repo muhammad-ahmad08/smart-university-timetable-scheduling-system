@@ -127,29 +127,48 @@ def figure_f2(results: pd.DataFrame):
 
 def figure_f3(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = None):
     _apply_style()
-    e4 = results[results["experiment"] == "e4"] if not results.empty else results
+    e4 = results[results["experiment"] == "e4"].copy() if not results.empty else results
+    e1_base = results[
+        (results["experiment"] == "e1")
+        & (results["budget_mode"] == "evals")
+        & (pd.to_numeric(results["max_evaluations"], errors="coerce") == 30000)
+    ].copy() if not results.empty else results
+    if not e1_base.empty:
+        e1_base["dataset_id"] = "base"
+        e1_base["scale"] = 1.0
+        e4 = pd.concat([e4, e1_base], ignore_index=True)
     if e4 is None or e4.empty:
         return _empty("F3 Scalability", "No E4 runs available")
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
-    for algorithm, group in e4.groupby("algorithm", sort=True):
+    event_counts = {
+        key: value.get("events")
+        for key, value in ((manifest_payload or {}).get("datasets") or {}).items()
+    }
+    plotted = (
+        e4.groupby(["dataset_id", "algorithm"], sort=True)
+        .agg(runtime_s=("runtime_s", "mean"), total_cost=("total_cost", "mean"))
+        .reset_index()
+    )
+    for algorithm, group in plotted.groupby("algorithm", sort=True):
+        events = group["dataset_id"].map(event_counts)
         axes[0].scatter(
-            group["scale"],
+            events,
             group["runtime_s"],
             color=ALGORITHM_COLORS[algorithm],
             marker=ALGORITHM_MARKERS[algorithm],
             label=algorithm.upper(),
         )
         axes[1].scatter(
-            group["scale"],
+            events,
             group["total_cost"],
             color=ALGORITHM_COLORS[algorithm],
             marker=ALGORITHM_MARKERS[algorithm],
             label=algorithm.upper(),
         )
-    axes[0].set_xlabel("dataset scale")
+    axes[0].set_xlabel("number of events")
     axes[0].set_ylabel("runtime (s)")
     axes[0].set_title("F3 runtime vs scale")
-    axes[1].set_xlabel("dataset scale")
+    axes[1].set_xlabel("number of events")
     axes[1].set_ylabel("final cost")
     axes[1].set_title("F3 cost vs scale")
     axes[0].legend()

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from timetabler.experiments.analysis.stats import summarize
@@ -51,11 +52,46 @@ def build_numbers(
                 "T1",
                 len(feasible),
             )
-        for scale, group in results[results["experiment"] == "e4"].groupby("dataset_id", sort=True):
+        e4_sizes = results[results["experiment"] == "e4"].copy()
+        base = results[
+            (results["experiment"] == "e1")
+            & (results["budget_mode"] == "evals")
+            & (pd.to_numeric(results["max_evaluations"], errors="coerce") == 30000)
+        ].copy()
+        if not base.empty:
+            base["dataset_id"] = "base"
+            e4_sizes = pd.concat([e4_sizes, base], ignore_index=True)
+        for scale, group in e4_sizes.groupby("dataset_id", sort=True):
             for algorithm, frame in group.groupby("algorithm", sort=True):
                 numbers["headline"][f"e4.{scale}.{algorithm}.runtime_mean"] = _entry(
                     float(frame["runtime_s"].mean()), "T3", len(frame)
                 )
+        event_counts = {
+            dataset_id: int(info["events"])
+            for dataset_id, info in ((manifest_payload or {}).get("datasets") or {}).items()
+            if info.get("events") is not None
+        }
+        for algorithm, frame in e4_sizes.groupby("algorithm", sort=True):
+            size_means = (
+                frame.groupby("dataset_id", sort=True)
+                .agg(runtime=("runtime_s", "mean"))
+                .reset_index()
+            )
+            size_means["events"] = size_means["dataset_id"].map(event_counts)
+            size_means = size_means.dropna(subset=["events", "runtime"])
+            if len(size_means) == 3:
+                exponent = float(
+                    np.polyfit(
+                        np.log(size_means["events"].astype(float)),
+                        np.log(size_means["runtime"].astype(float).clip(lower=1e-9)),
+                        1,
+                    )[0]
+                )
+            else:
+                exponent = None
+            numbers["headline"][f"e4.{algorithm}.growth_exponent"] = _entry(
+                exponent, "T3", len(size_means)
+            )
         for mode, group in e1.groupby("budget_mode", sort=True):
             ga = group[group["algorithm"] == "ga"]["total_cost"].astype(float)
             sa = group[group["algorithm"] == "sa"]["total_cost"].astype(float)

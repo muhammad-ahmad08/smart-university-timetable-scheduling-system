@@ -414,13 +414,20 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
         "workers": 2,
         "dependencies": {"numpy": "1"},
         "machine": {"cpu_count": 4},
-        "datasets": {"base": {"events": 255}},
+        "datasets": {
+            "base": {"events": 255},
+            "scaled_50": {"events": 129},
+            "scaled_150": {"events": 384},
+        },
         "calibration": {"ratio": 1.0},
     }
     tables = build_all_tables(results, repair, manifest_payload, fairness=fairness)
     assert set(tables) == {f"T{i}" for i in range(10)}
     assert "time_to_50pct_censored" in tables["T2"].columns
     assert "evals_to_ga_median_median" in tables["T2"].columns
+    assert set(tables["T3"]["dataset_id"]) == {"base", "scaled_50", "scaled_150"}
+    assert len(tables["T3"]) == 6
+    assert tables["T3"]["growth_exponent"].notna().all()
     for name, frame in tables.items():
         write_table(frame, name, tmp_path / "tables", caption_text=f"{name} caption")
     for name in (f"T{i}" for i in range(10)):
@@ -435,6 +442,8 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
     }
     figures = build_all_figures(results, repair, histories=histories, fairness=fairness, manifest_payload=manifest_payload)
     assert set(figures) == {f"F{i}" for i in range(1, 10)}
+    assert len(figures["F3"].axes[0].collections) == 2
+    assert all(len(collection.get_offsets()) == 3 for collection in figures["F3"].axes[0].collections)
     for name, figure in figures.items():
         write_figure(figure, name, tmp_path / "figures", caption_text=f"{name} caption")
     for name in (f"F{i}" for i in range(1, 10)):
@@ -446,6 +455,8 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
 
     numbers = build_numbers(results, repair, manifest_payload=manifest_payload)
     assert numbers["headline"]
+    assert numbers["headline"]["e4.base.ga.runtime_mean"]["n"] == 3
+    assert numbers["headline"]["e4.ga.growth_exponent"]["n"] == 3
     assert all({"value", "source", "n"} <= set(entry) for entry in numbers["headline"].values())
     report = build_analysis_report(results, repair, manifest_payload=manifest_payload, censored=["x"])
     assert "significant" not in report

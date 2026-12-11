@@ -225,11 +225,12 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def _growth_exponent(frame: pd.DataFrame) -> float:
-    data = frame.dropna(subset=["scale", "runtime_s"])
-    if len(data) < 2:
+    runtime_column = "runtime_s" if "runtime_s" in frame else "runtime_mean"
+    data = frame.dropna(subset=["events", runtime_column])
+    if len(data) != 3:
         return float("nan")
-    x = np.log(data["scale"].astype(float).to_numpy())
-    y = np.log(data["runtime_s"].astype(float).clip(lower=1e-9).to_numpy())
+    x = np.log(data["events"].astype(float).to_numpy())
+    y = np.log(data[runtime_column].astype(float).clip(lower=1e-9).to_numpy())
     if np.ptp(x) == 0:
         return float("nan")
     return float(np.polyfit(x, y, 1)[0])
@@ -243,18 +244,27 @@ def table_t3(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = No
     ]
     if results.empty:
         return _empty(columns)
-    e4 = results[results["experiment"] == "e4"]
+    e4 = results[results["experiment"] == "e4"].copy()
+    e1_base = results[
+        (results["experiment"] == "e1")
+        & (results["budget_mode"] == "evals")
+        & (pd.to_numeric(results["max_evaluations"], errors="coerce") == 30000)
+    ].copy()
+    if not e1_base.empty:
+        e1_base["dataset_id"] = "base"
+        e1_base["scale"] = 1.0
+        e4 = pd.concat([e4, e1_base], ignore_index=True)
     if e4.empty:
         return _empty(columns)
     events = {
         key: value.get("events")
         for key, value in ((manifest_payload or {}).get("datasets") or {}).items()
     }
-    rows = []
+    size_rows: list[dict[str, Any]] = []
     for (dataset_id, algorithm), group in e4.groupby(["dataset_id", "algorithm"], sort=True):
         runtime = summarize(group["runtime_s"].astype(float).tolist())
         per_eval = group["runtime_s"].astype(float) / group["evaluations"].astype(float).clip(lower=1)
-        rows.append(
+        size_rows.append(
             {
                 "dataset_id": dataset_id,
                 "scale": float(group["scale"].iloc[0]),
@@ -266,10 +276,17 @@ def table_t3(results: pd.DataFrame, manifest_payload: dict[str, Any] | None = No
                 "final_cost_mean": float(group["total_cost"].mean()),
                 "feasibility_rate": float(group["feasible"].mean()),
                 "time_to_first_feasible_median": float(group["time_to_first_feasible_s"].median()),
-                "growth_exponent": _growth_exponent(group),
             }
         )
-    return pd.DataFrame(rows, columns=columns)
+    size_frame = pd.DataFrame(size_rows)
+    if size_frame.empty:
+        return _empty(columns)
+    exponents = {
+        algorithm: _growth_exponent(group)
+        for algorithm, group in size_frame.groupby("algorithm", sort=True)
+    }
+    size_frame["growth_exponent"] = size_frame["algorithm"].map(exponents)
+    return size_frame.reindex(columns=columns).sort_values(["scale", "algorithm"]).reset_index(drop=True)
 
 
 def table_t4(results: pd.DataFrame) -> pd.DataFrame:

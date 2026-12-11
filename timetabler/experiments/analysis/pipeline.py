@@ -271,6 +271,11 @@ def analyze_results(
                 "the GA-median target is the median feasible GA final soft cost within "
                 "that same group."
             )
+        if name == "T3":
+            table_caption += (
+                " Growth exponent is the OLS slope of log(runtime) on log(event count), "
+                "based on three sizes only (base E1 eval-mode runs plus scaled_50 and scaled_150 E4)."
+            )
         write_table(
             frame,
             name,
@@ -287,11 +292,17 @@ def analyze_results(
         manifest_payload=manifest_payload,
     )
     for name, figure in figures.items():
+        figure_caption = _caption_text(name, manifest_payload, len(results))
+        if name == "F3":
+            figure_caption += (
+                " Includes base E1 eval-mode runs and scaled E4 runs; the log-log growth "
+                "exponent uses three sizes only."
+            )
         write_figure(
             figure,
             name,
             results_path / "figures",
-            caption_text=_caption_text(name, manifest_payload, len(results)),
+            caption_text=figure_caption,
         )
 
     numbers = build_numbers(results, repair, manifest_payload=manifest_payload)
