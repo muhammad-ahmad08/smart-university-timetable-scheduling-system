@@ -13,7 +13,13 @@ from timetabler.constraints import evaluate
 from timetabler.data import load_dataset
 from timetabler.experiments import registry
 from timetabler.experiments.analysis import diagnosis as diagnosis_module
-from timetabler.experiments.analysis.curves import best_known_soft, time_to_5pct
+from timetabler.experiments.analysis.curves import (
+    BEST_KNOWN_GROUP_KEYS,
+    best_known_soft,
+    median_ga_soft,
+    result_group_key,
+    time_to_thresholds,
+)
 from timetabler.experiments.analysis.figures import build_all_figures, write_figure
 from timetabler.experiments.analysis.summary import (
     build_analysis_report,
@@ -77,18 +83,27 @@ def _attach_impossible_reasons(results_path: Path, repair: pd.DataFrame) -> pd.D
 def _update_derived(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     if results.empty:
         return results
-    best = best_known_soft(results.to_dict("records"))
+    derived_columns = (
+        "time_to_5pct_s", "evals_to_5pct",
+        "time_to_10pct_s", "evals_to_10pct",
+        "time_to_25pct_s", "evals_to_25pct",
+        "time_to_50pct_s", "evals_to_50pct",
+        "time_to_ga_median_s", "evals_to_ga_median",
+    )
+    for column in derived_columns:
+        results[column] = None
+    records = results.to_dict("records")
+    best = best_known_soft(records, group_keys=BEST_KNOWN_GROUP_KEYS)
+    ga_medians = median_ga_soft(records, group_keys=BEST_KNOWN_GROUP_KEYS)
     runs_dir = results_path / "runs"
     for index, row in results.iterrows():
-        key = (row.get("dataset_id"), row.get("budget_mode"))
-        known = best.get(key)
-        if known is None:
-            continue
+        row_record = row.to_dict()
+        key = result_group_key(row_record, BEST_KNOWN_GROUP_KEYS)
         history_path = runs_dir / f"{row['run_id']}.history.csv"
         history = _history_rows(history_path)
-        derived = time_to_5pct(history, known)
-        results.at[index, "time_to_5pct_s"] = derived["time_to_5pct_s"]
-        results.at[index, "evals_to_5pct"] = derived["evals_to_5pct"]
+        derived = time_to_thresholds(history, best.get(key), ga_medians.get(key))
+        for column, value in derived.items():
+            results.at[index, column] = value
     write_results(results_path / "results.csv", results)
     return results
 
@@ -247,11 +262,20 @@ def analyze_results(
     if captions_path.exists():
         captions_path.unlink()
     for name, frame in tables.items():
+        table_caption = _caption_text(name, manifest_payload, len(results))
+        if name in {"T2", "F2"}:
+            table_caption += (
+                " Time-to-X is the first feasible history sample (HV=0) at or below "
+                "(1+X%) times the best feasible final soft cost for the same dataset, "
+                "budget mode, experiment/config family, weights profile and multipliers; "
+                "the GA-median target is the median feasible GA final soft cost within "
+                "that same group."
+            )
         write_table(
             frame,
             name,
             results_path / "tables",
-            caption_text=_caption_text(name, manifest_payload, len(results)),
+            caption_text=table_caption,
         )
 
     figures = build_all_figures(

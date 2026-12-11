@@ -194,6 +194,60 @@ def test_preflight_reports_config_and_repair_scale() -> None:
     assert scale["extra_section"] == len(shared.section_ids) - 1
 
 
+def test_derived_threshold_columns_use_comparable_histories(tmp_path: Path) -> None:
+    import csv as csv_module
+
+    import pandas as pd
+
+    from timetabler.experiments.analysis.pipeline import _update_derived
+
+    common = {
+        "dataset_id": "base",
+        "budget_mode": "evals",
+        "weights_profile": "balanced",
+        "weight_multipliers": "{}",
+        "feasible": True,
+    }
+    rows = [
+        {**common, "run_id": "e1-ga", "experiment": "e1", "config_key": "default-evals-base", "algorithm": "ga", "soft_total": 10.0},
+        {**common, "run_id": "e1-sa", "experiment": "e1", "config_key": "default-evals-base", "algorithm": "sa", "soft_total": 12.0},
+        {**common, "run_id": "e5-sa", "experiment": "e5", "config_key": "alpha0.99-evals-base", "algorithm": "sa", "soft_total": 1.0},
+    ]
+    histories = {
+        "e1-ga": [
+            {"evaluations": 0, "elapsed_s": 0, "best_hv": 1, "best_soft": 20},
+            {"evaluations": 10, "elapsed_s": 1, "best_hv": 0, "best_soft": 10},
+        ],
+        "e1-sa": [
+            {"evaluations": 0, "elapsed_s": 0, "best_hv": 1, "best_soft": 30},
+            {"evaluations": 10, "elapsed_s": 1, "best_hv": 0, "best_soft": 15},
+            {"evaluations": 20, "elapsed_s": 2, "best_hv": 0, "best_soft": 12},
+            {"evaluations": 30, "elapsed_s": 3, "best_hv": 0, "best_soft": 10.4},
+            {"evaluations": 40, "elapsed_s": 4, "best_hv": 0, "best_soft": 10},
+        ],
+        "e5-sa": [
+            {"evaluations": 0, "elapsed_s": 0, "best_hv": 1, "best_soft": 20},
+            {"evaluations": 10, "elapsed_s": 1, "best_hv": 0, "best_soft": 1},
+        ],
+    }
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    for run_id, history in histories.items():
+        with (runs / f"{run_id}.history.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv_module.DictWriter(handle, fieldnames=list(history[0]))
+            writer.writeheader()
+            writer.writerows(history)
+
+    updated = _update_derived(tmp_path, pd.DataFrame(rows)).set_index("run_id")
+    assert updated.loc["e1-sa", "time_to_5pct_s"] == 3.0
+    assert updated.loc["e1-sa", "time_to_10pct_s"] == 3.0
+    assert updated.loc["e1-sa", "time_to_25pct_s"] == 2.0
+    assert updated.loc["e1-sa", "time_to_50pct_s"] == 1.0
+    assert updated.loc["e1-sa", "time_to_ga_median_s"] == 4.0
+    assert updated.loc["e1-sa", "evals_to_ga_median"] == 40
+    assert updated.loc["e5-sa", "time_to_5pct_s"] == 1.0
+
+
 def test_calibration_warning_threshold() -> None:
     assert calibration_warning(0.79) is not None
     assert calibration_warning(0.8) is None
@@ -239,6 +293,14 @@ def _synthetic_results(count: int = 3) -> "pd.DataFrame":
                 "evals_to_first_feasible": 10,
                 "time_to_5pct_s": 1.0,
                 "evals_to_5pct": 20,
+                "time_to_10pct_s": None,
+                "evals_to_10pct": None,
+                "time_to_25pct_s": None,
+                "evals_to_25pct": None,
+                "time_to_50pct_s": None,
+                "evals_to_50pct": None,
+                "time_to_ga_median_s": None,
+                "evals_to_ga_median": None,
                 "iterations_or_generations": 50,
                 "final_temperature": 1.0,
                 "reheats": 0,
@@ -357,6 +419,8 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
     }
     tables = build_all_tables(results, repair, manifest_payload, fairness=fairness)
     assert set(tables) == {f"T{i}" for i in range(10)}
+    assert "time_to_50pct_censored" in tables["T2"].columns
+    assert "evals_to_ga_median_median" in tables["T2"].columns
     for name, frame in tables.items():
         write_table(frame, name, tmp_path / "tables", caption_text=f"{name} caption")
     for name in (f"T{i}" for i in range(10)):

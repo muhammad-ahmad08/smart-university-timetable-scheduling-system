@@ -9,11 +9,14 @@ import pytest
 from scipy import stats as scipy_stats
 
 from timetabler.experiments.analysis.curves import (
+    BEST_KNOWN_GROUP_KEYS,
     aggregate,
     align,
     best_known_soft,
+    median_ga_soft,
     pareto_front,
     time_to_5pct,
+    time_to_thresholds,
 )
 from timetabler.experiments.analysis.diagnosis import (
     LAB_SMALL_DOMAIN,
@@ -145,6 +148,47 @@ def test_time_to_5pct_and_censoring() -> None:
         ]
     )
     assert best[("base", "time")] == 8.0
+
+
+def test_best_known_isolated_by_experiment_config_and_weights() -> None:
+    shared = {
+        "dataset_id": "base",
+        "budget_mode": "time",
+        "weights_profile": "balanced",
+        "weight_multipliers": "{}",
+        "feasible": True,
+    }
+    rows = [
+        {**shared, "experiment": "e1", "config_key": "default-time-base", "soft_total": 10.0, "algorithm": "ga"},
+        {**shared, "experiment": "e1", "config_key": "default-time-base", "soft_total": 12.0, "algorithm": "sa"},
+        {**shared, "experiment": "e5", "config_key": "alpha0.99-time-base", "soft_total": 1.0, "algorithm": "sa"},
+        {**shared, "experiment": "e8", "config_key": "weight-s1x4-time-base", "soft_total": 2.0, "algorithm": "sa"},
+    ]
+    best = best_known_soft(rows, group_keys=BEST_KNOWN_GROUP_KEYS)
+    ga_median = median_ga_soft(rows, group_keys=BEST_KNOWN_GROUP_KEYS)
+    e1_key = ("base", "time", "balanced", "{}", "e1", "default-time-base")
+    assert best[e1_key] == 10.0
+    assert ga_median[e1_key] == 10.0
+    assert best[("base", "time", "balanced", "{}", "e5", "alpha0.99-time-base")] == 1.0
+    assert best[("base", "time", "balanced", "{}", "e8", "weight-s1x4-time-base")] == 2.0
+
+
+def test_time_thresholds_and_ga_median_from_history() -> None:
+    history = [
+        {"elapsed_s": 0.0, "evaluations": 0, "best_hv": 1, "best_soft": 30.0},
+        {"elapsed_s": 1.0, "evaluations": 10, "best_hv": 0, "best_soft": 15.0},
+        {"elapsed_s": 2.0, "evaluations": 20, "best_hv": 0, "best_soft": 12.0},
+        {"elapsed_s": 3.0, "evaluations": 30, "best_hv": 0, "best_soft": 10.4},
+        {"elapsed_s": 4.0, "evaluations": 40, "best_hv": 0, "best_soft": 10.0},
+    ]
+    values = time_to_thresholds(history, best_known=10.0, ga_median=10.0)
+    assert values == {
+        "time_to_5pct_s": 3.0, "evals_to_5pct": 30,
+        "time_to_10pct_s": 3.0, "evals_to_10pct": 30,
+        "time_to_25pct_s": 2.0, "evals_to_25pct": 20,
+        "time_to_50pct_s": 1.0, "evals_to_50pct": 10,
+        "time_to_ga_median_s": 4.0, "evals_to_ga_median": 40,
+    }
 
 
 def test_pareto_front_ties_and_duplicates() -> None:

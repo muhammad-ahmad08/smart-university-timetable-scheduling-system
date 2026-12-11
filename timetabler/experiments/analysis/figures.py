@@ -91,19 +91,37 @@ def figure_f2(results: pd.DataFrame):
     e1 = results[results["experiment"] == "e1"] if not results.empty else results
     if e1 is None or e1.empty:
         return _empty("F2 Runtime", "No E1 runs available")
-    fig, ax = plt.subplots(figsize=(7, 3.8))
-    labels = []
-    heights = []
-    colors = []
-    for (mode, algorithm), group in e1.groupby(["budget_mode", "algorithm"], sort=True):
-        labels.append(f"{mode}-{algorithm}")
-        heights.append(float(group["time_to_first_feasible_s"].median()))
-        colors.append(ALGORITHM_COLORS[algorithm])
-    ax.bar(range(len(labels)), heights, color=colors)
-    ax.set_xticks(range(len(labels)))
-    ax.set_xticklabels(labels, rotation=25, ha="right")
-    ax.set_ylabel("median seconds to first feasible")
-    ax.set_title("F2 time to first feasible")
+    groups = [
+        (algorithm, mode, group)
+        for (algorithm, mode), group in e1.groupby(["algorithm", "budget_mode"], sort=True)
+    ]
+    labels = [f"{algorithm.upper()}-{mode}" for algorithm, mode, _ in groups]
+    milestones = (
+        ("5%", "time_to_5pct_s", "evals_to_5pct"),
+        ("10%", "time_to_10pct_s", "evals_to_10pct"),
+        ("25%", "time_to_25pct_s", "evals_to_25pct"),
+        ("50%", "time_to_50pct_s", "evals_to_50pct"),
+        ("GA median", "time_to_ga_median_s", "evals_to_ga_median"),
+    )
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.0))
+    colors = plt.get_cmap("viridis")(np.linspace(0.08, 0.9, len(milestones)))
+    positions = np.arange(len(groups), dtype=float)
+    width = 0.8 / len(milestones)
+    for axis, value_index, ylabel, title in (
+        (axes[0], 1, "median seconds to threshold", "F2 time to soft-cost thresholds"),
+        (axes[1], 2, "median evaluations to threshold", "F2 evaluations to soft-cost thresholds"),
+    ):
+        for milestone_index, (label, time_column, eval_column) in enumerate(milestones):
+            column = time_column if value_index == 1 else eval_column
+            heights = [float(group[column].median()) for _, _, group in groups]
+            offset = (milestone_index - (len(milestones) - 1) / 2) * width
+            axis.bar(positions + offset, heights, width=width, color=colors[milestone_index], label=label)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(labels, rotation=25, ha="right")
+        axis.set_ylabel(ylabel)
+        axis.set_title(title)
+        axis.legend(title="Threshold", fontsize=8)
+    fig.tight_layout()
     return fig
 
 

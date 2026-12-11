@@ -4,10 +4,39 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
-from math import nan
+import json
+from math import isfinite, nan
 from typing import Any
 
 import numpy as np
+
+BEST_KNOWN_GROUP_KEYS = (
+    "dataset_id",
+    "budget_mode",
+    "weights_profile",
+    "weight_multipliers",
+    "experiment",
+    "config_key",
+)
+
+
+def _key_value(value: Any) -> Any:
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    if value is None:
+        return None
+    try:
+        if not isfinite(float(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
+def result_group_key(row: dict[str, Any], group_keys: Sequence[str]) -> tuple[Any, ...]:
+    """Canonical comparable-run identity used by all threshold metrics."""
+
+    return tuple(_key_value(row.get(name)) for name in group_keys)
 
 
 def align(
@@ -71,20 +100,40 @@ def best_known_soft(
         soft = row.get("soft_total")
         if soft is None:
             continue
-        key = tuple(row.get(name) for name in group_keys)
+        key = result_group_key(row, group_keys)
         value = float(soft)
+        if not isfinite(value):
+            continue
         if key not in best or value < best[key]:
             best[key] = value
     return best
 
 
-def time_to_5pct(
-    history: Sequence[dict[str, Any]],
-    best_known: float,
-) -> dict[str, float | int | None]:
-    """First row within 5% of best known after reaching a feasible solution."""
+def median_ga_soft(
+    rows: Iterable[dict[str, Any]],
+    group_keys: Sequence[str] = ("dataset_id", "budget_mode"),
+) -> dict[tuple[Any, ...], float]:
+    """Median feasible final soft cost of GA runs for each comparable group."""
 
-    threshold = 1.05 * float(best_known)
+    values: dict[tuple[Any, ...], list[float]] = {}
+    for row in rows:
+        if str(row.get("algorithm", "")).lower() != "ga" or not bool(row.get("feasible", False)):
+            continue
+        try:
+            soft = float(row.get("soft_total"))
+        except (TypeError, ValueError):
+            continue
+        if not isfinite(soft):
+            continue
+        values.setdefault(result_group_key(row, group_keys), []).append(soft)
+    return {key: float(np.median(group)) for key, group in values.items()}
+
+
+def time_to_soft_threshold(
+    history: Sequence[dict[str, Any]], threshold: float
+) -> dict[str, float | int | None]:
+    """First recorded feasible history point at or below an absolute soft cost."""
+
     for row in history:
         hv = row.get("best_hv")
         soft = row.get("best_soft")
@@ -98,6 +147,52 @@ def time_to_5pct(
                 "evals_to_5pct": int(evals_value) if evals_value is not None else None,
             }
     return {"time_to_5pct_s": None, "evals_to_5pct": None}
+
+
+def time_to_within_percent(
+    history: Sequence[dict[str, Any]], best_known: float, percent: int
+) -> dict[str, float | int | None]:
+    """First feasible history point within ``percent`` of group best-known cost."""
+
+    suffix = f"{int(percent)}pct"
+    result = time_to_soft_threshold(history, float(best_known) * (1.0 + percent / 100.0))
+    return {
+        f"time_to_{suffix}_s": result["time_to_5pct_s"],
+        f"evals_to_{suffix}": result["evals_to_5pct"],
+    }
+
+
+def time_to_5pct(
+    history: Sequence[dict[str, Any]], best_known: float
+) -> dict[str, float | int | None]:
+    """Backward-compatible 5% threshold metric."""
+
+    return time_to_within_percent(history, best_known, 5)
+
+
+def time_to_thresholds(
+    history: Sequence[dict[str, Any]],
+    best_known: float | None,
+    ga_median: float | None,
+) -> dict[str, float | int | None]:
+    """Compute 5/10/25/50% and GA-median milestones from one history."""
+
+    result: dict[str, float | int | None] = {}
+    for percent in (5, 10, 25, 50):
+        milestone = (
+            time_to_within_percent(history, best_known, percent)
+            if best_known is not None and isfinite(float(best_known))
+            else {f"time_to_{percent}pct_s": None, f"evals_to_{percent}pct": None}
+        )
+        result.update(milestone)
+    ga_result = (
+        time_to_soft_threshold(history, ga_median)
+        if ga_median is not None and isfinite(float(ga_median))
+        else {"time_to_5pct_s": None, "evals_to_5pct": None}
+    )
+    result["time_to_ga_median_s"] = ga_result["time_to_5pct_s"]
+    result["evals_to_ga_median"] = ga_result["evals_to_5pct"]
+    return result
 
 
 def pareto_front(points: Sequence[tuple[float, float]], minimize: tuple[bool, bool] = (True, True)) -> list[int]:
@@ -134,4 +229,16 @@ def pareto_front(points: Sequence[tuple[float, float]], minimize: tuple[bool, bo
     return front
 
 
-__all__ = ["aggregate", "align", "best_known_soft", "pareto_front", "time_to_5pct"]
+__all__ = [
+    "BEST_KNOWN_GROUP_KEYS",
+    "aggregate",
+    "align",
+    "best_known_soft",
+    "median_ga_soft",
+    "pareto_front",
+    "result_group_key",
+    "time_to_5pct",
+    "time_to_soft_threshold",
+    "time_to_thresholds",
+    "time_to_within_percent",
+]

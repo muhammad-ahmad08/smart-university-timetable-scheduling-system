@@ -166,6 +166,19 @@ def build_analysis_report(
                 f"(n={len(group)}), feasible soft median {soft['median']:.3f} "
                 f"(n={soft['n']})."
             )
+        if not e1.empty:
+            milestones = (
+                ("5%", "time_to_5pct_s"),
+                ("10%", "time_to_10pct_s"),
+                ("25%", "time_to_25pct_s"),
+                ("50%", "time_to_50pct_s"),
+                ("GA median", "time_to_ga_median_s"),
+            )
+            censored_counts = ", ".join(
+                f"{label}: {int(e1[column].isna().sum())}/{len(e1)}"
+                for label, column in milestones
+            )
+            lines.append(f"- E1 censored time-to-threshold counts: {censored_counts}.")
     else:
         lines.append("- No solve results were available.")
     lines.append("")
@@ -192,7 +205,7 @@ def build_analysis_report(
             )
     lines.append("")
     if censored:
-        lines.append("Censored runs (never reached the time-to-5% threshold): " + ", ".join(sorted(censored)))
+        lines.append("Censored runs (never reached the within-5%-of-best-known threshold): " + ", ".join(sorted(censored)))
     if excluded:
         lines.append("Excluded deterministic claims (time-cap fired): " + ", ".join(sorted(excluded)))
     lines.extend(

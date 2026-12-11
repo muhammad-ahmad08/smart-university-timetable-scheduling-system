@@ -162,7 +162,16 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
         "algorithm", "budget_mode", "time_to_first_feasible_median", "time_to_first_feasible_q1",
         "time_to_first_feasible_q3", "first_feasible_censored", "evals_to_first_feasible_median",
         "time_to_5pct_median", "time_to_5pct_q1", "time_to_5pct_q3", "time_to_5pct_censored",
-        "evals_to_5pct_median", "final_cost_median",
+        "evals_to_5pct_median", "evals_to_5pct_censored",
+        "time_to_10pct_median", "time_to_10pct_q1", "time_to_10pct_q3",
+        "time_to_10pct_censored", "evals_to_10pct_median", "evals_to_10pct_censored",
+        "time_to_25pct_median", "time_to_25pct_q1", "time_to_25pct_q3",
+        "time_to_25pct_censored", "evals_to_25pct_median", "evals_to_25pct_censored",
+        "time_to_50pct_median", "time_to_50pct_q1", "time_to_50pct_q3",
+        "time_to_50pct_censored", "evals_to_50pct_median", "evals_to_50pct_censored",
+        "time_to_ga_median_s_median", "time_to_ga_median_s_q1", "time_to_ga_median_s_q3",
+        "time_to_ga_median_s_censored", "evals_to_ga_median_median", "evals_to_ga_median_censored",
+        "final_cost_median",
     ]
     if results.empty:
         return _empty(columns)
@@ -172,24 +181,46 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for (algorithm, mode), group in selected.groupby(["algorithm", "budget_mode"], sort=True):
         time_first = _iqr(group["time_to_first_feasible_s"])
-        time_5 = _iqr(group["time_to_5pct_s"])
-        rows.append(
-            {
-                "algorithm": algorithm,
-                "budget_mode": mode,
-                "time_to_first_feasible_median": time_first[0],
-                "time_to_first_feasible_q1": time_first[1],
-                "time_to_first_feasible_q3": time_first[2],
-                "first_feasible_censored": int(group["time_to_first_feasible_s"].isna().sum()),
-                "evals_to_first_feasible_median": float(group["evals_to_first_feasible"].median()),
-                "time_to_5pct_median": time_5[0],
-                "time_to_5pct_q1": time_5[1],
-                "time_to_5pct_q3": time_5[2],
-                "time_to_5pct_censored": int(group["time_to_5pct_s"].isna().sum()),
-                "evals_to_5pct_median": float(group["evals_to_5pct"].median()),
-                "final_cost_median": float(group["total_cost"].median()),
-            }
+        row: dict[str, Any] = {
+            "algorithm": algorithm,
+            "budget_mode": mode,
+            "time_to_first_feasible_median": time_first[0],
+            "time_to_first_feasible_q1": time_first[1],
+            "time_to_first_feasible_q3": time_first[2],
+            "first_feasible_censored": int(group["time_to_first_feasible_s"].isna().sum()),
+            "evals_to_first_feasible_median": float(group["evals_to_first_feasible"].median()),
+            "final_cost_median": float(group["total_cost"].median()),
+        }
+        threshold_specs = (
+            ("5pct", "time_to_5pct_s", "evals_to_5pct"),
+            ("10pct", "time_to_10pct_s", "evals_to_10pct"),
+            ("25pct", "time_to_25pct_s", "evals_to_25pct"),
+            ("50pct", "time_to_50pct_s", "evals_to_50pct"),
+            ("ga_median", "time_to_ga_median_s", "evals_to_ga_median"),
         )
+        for tag, time_column, evals_column in threshold_specs:
+            time_stats = _iqr(group[time_column])
+            evals = group[evals_column].dropna().astype(float)
+            if tag == "5pct":
+                time_prefix = "time_to_5pct"
+                evals_prefix = "evals_to_5pct"
+            elif tag == "ga_median":
+                time_prefix = "time_to_ga_median_s"
+                evals_prefix = "evals_to_ga_median"
+            else:
+                time_prefix = f"time_to_{tag}"
+                evals_prefix = f"evals_to_{tag}"
+            row.update(
+                {
+                    f"{time_prefix}_median": time_stats[0],
+                    f"{time_prefix}_q1": time_stats[1],
+                    f"{time_prefix}_q3": time_stats[2],
+                    f"{time_prefix}_censored": int(group[time_column].isna().sum()),
+                    f"{evals_prefix}_median": float(evals.median()) if not evals.empty else float("nan"),
+                    f"{evals_prefix}_censored": int(group[evals_column].isna().sum()),
+                }
+            )
+        rows.append(row)
     return pd.DataFrame(rows, columns=columns)
 
 
