@@ -26,7 +26,11 @@ from timetabler.experiments.analysis.summary import (
     build_numbers,
     write_summary,
 )
-from timetabler.experiments.analysis.tables import build_all_tables, write_table
+from timetabler.experiments.analysis.tables import (
+    build_all_tables,
+    table_e3_timing,
+    write_table,
+)
 from timetabler.experiments.fairness import fairness_summary, teacher_fairness
 from timetabler.experiments.results import load_repair_results, load_results, write_results
 from timetabler.experiments.style import caption
@@ -258,11 +262,17 @@ def analyze_results(
         fairness=fairness,
         diagnosis=diagnosis,
     )
+    e3_timing = table_e3_timing(results)
+    tables["E3_timing"] = e3_timing
     captions_path = results_path / "captions.md"
     if captions_path.exists():
         captions_path.unlink()
     for name, frame in tables.items():
         table_caption = _caption_text(name, manifest_payload, len(results))
+        if name == "E3_timing":
+            table_caption += (
+                " Compares E3 serial seeds 0-2 with the matching E1 time-mode seeds 0-2."
+            )
         if name in {"T2", "F2"}:
             table_caption += (
                 " Time-to-X is the first feasible history sample (HV=0) at or below "

@@ -159,7 +159,7 @@ def _iqr(values: pd.Series) -> tuple[float, float, float]:
 
 def table_t2(results: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "algorithm", "budget_mode", "time_to_first_feasible_median", "time_to_first_feasible_q1",
+        "algorithm", "budget_mode", "n", "time_to_first_feasible_median", "time_to_first_feasible_q1",
         "time_to_first_feasible_q3", "first_feasible_censored", "evals_to_first_feasible_median",
         "time_to_5pct_median", "time_to_5pct_q1", "time_to_5pct_q3", "time_to_5pct_censored",
         "evals_to_5pct_median", "evals_to_5pct_censored",
@@ -175,7 +175,7 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
     ]
     if results.empty:
         return _empty(columns)
-    selected = results[results["experiment"].isin(["e1", "e3"])]
+    selected = results[results["experiment"] == "e1"]
     if selected.empty:
         return _empty(columns)
     rows = []
@@ -184,6 +184,7 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
         row: dict[str, Any] = {
             "algorithm": algorithm,
             "budget_mode": mode,
+            "n": len(group),
             "time_to_first_feasible_median": time_first[0],
             "time_to_first_feasible_q1": time_first[1],
             "time_to_first_feasible_q3": time_first[2],
@@ -221,6 +222,43 @@ def table_t2(results: pd.DataFrame) -> pd.DataFrame:
                 }
             )
         rows.append(row)
+    return pd.DataFrame(rows, columns=columns)
+
+
+def table_e3_timing(results: pd.DataFrame) -> pd.DataFrame:
+    """Compare stored serial E3 timing runs to matching E1 time-mode runs."""
+
+    columns = [
+        "algorithm", "n", "serial_evals_per_s", "parallel_evals_per_s",
+        "serial_to_parallel_ratio", "serial_runtime_mean_s", "parallel_runtime_mean_s",
+    ]
+    if results.empty:
+        return _empty(columns)
+    serial = results[(results["experiment"] == "e3") & (results["budget_mode"] == "time")]
+    parallel = results[(results["experiment"] == "e1") & (results["budget_mode"] == "time")]
+    rows: list[dict[str, Any]] = []
+    for algorithm in ("ga", "sa"):
+        serial_group = serial[serial["algorithm"] == algorithm]
+        parallel_group = parallel[parallel["algorithm"] == algorithm]
+        common_seeds = set(serial_group["seed"]) & set(parallel_group["seed"])
+        serial_group = serial_group[serial_group["seed"].isin(common_seeds)]
+        parallel_group = parallel_group[parallel_group["seed"].isin(common_seeds)]
+        serial_rates = serial_group["evals_per_s"].dropna().astype(float)
+        parallel_rates = parallel_group["evals_per_s"].dropna().astype(float)
+        n = min(len(serial_rates), len(parallel_rates), len(common_seeds))
+        serial_rate = float(serial_rates.mean()) if n else float("nan")
+        parallel_rate = float(parallel_rates.mean()) if n else float("nan")
+        rows.append(
+            {
+                "algorithm": algorithm,
+                "n": n,
+                "serial_evals_per_s": serial_rate,
+                "parallel_evals_per_s": parallel_rate,
+                "serial_to_parallel_ratio": serial_rate / parallel_rate if parallel_rate else float("nan"),
+                "serial_runtime_mean_s": float(serial_group["runtime_s"].mean()) if n else float("nan"),
+                "parallel_runtime_mean_s": float(parallel_group["runtime_s"].mean()) if n else float("nan"),
+            }
+        )
     return pd.DataFrame(rows, columns=columns)
 
 
@@ -525,7 +563,7 @@ def build_all_tables(
         "T6": table_t6(results, diagnosis),
         "T7": table_t7(results),
         "T8": table_t8(repair),
-        "T9": table_t9(fairness),
+    "T9": table_t9(fairness),
     }
 
 

@@ -248,6 +248,39 @@ def test_derived_threshold_columns_use_comparable_histories(tmp_path: Path) -> N
     assert updated.loc["e5-sa", "time_to_5pct_s"] == 1.0
 
 
+def test_t2_excludes_e3_and_serial_timing_is_reported_separately() -> None:
+    import pandas as pd
+
+    from timetabler.experiments.analysis.tables import table_e3_timing, table_t2
+
+    results = _synthetic_results(count=10)
+    e1 = results[(results["experiment"] == "e1") & (results["budget_mode"] == "time")]
+    e3_rows = []
+    for row in e1[e1["seed"].isin([0, 1, 2])].to_dict("records"):
+        row = dict(row)
+        row.update(
+            {
+                "run_id": f"e3-{row['algorithm']}-{row['seed']}",
+                "experiment": "e3",
+                "config_key": "timing-serial-time60-base",
+                "runtime_s": 60.0,
+                "evaluations": 6000 if row["algorithm"] == "ga" else 12000,
+                "evals_per_s": 100.0 if row["algorithm"] == "ga" else 200.0,
+            }
+        )
+        e3_rows.append(row)
+    results = pd.concat([results, pd.DataFrame(e3_rows)], ignore_index=True)
+
+    t2 = table_t2(results)
+    assert len(t2) == 4
+    assert set(t2["n"]) == {10}
+    e3 = table_e3_timing(results).set_index("algorithm")
+    assert e3.loc["ga", "n"] == 3
+    assert e3.loc["ga", "serial_evals_per_s"] == 100.0
+    assert e3.loc["sa", "serial_evals_per_s"] == 200.0
+    assert e3.loc["ga", "serial_to_parallel_ratio"] == pytest.approx(0.1)
+
+
 def test_calibration_warning_threshold() -> None:
     assert calibration_warning(0.79) is not None
     assert calibration_warning(0.8) is None
