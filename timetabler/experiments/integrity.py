@@ -20,6 +20,7 @@ from timetabler.experiments.results import load_failures, load_results, write_re
 from timetabler.experiments.runner import estimate_plan
 from timetabler.experiments.suites import N_EVALS, T, e9_scenarios, suite_specs
 from timetabler.model import build_problem, verify
+from timetabler.repair import event_delta, resolve_repair_params
 from timetabler.solvers import sa_resolve_params, solve, solve_sa
 
 TOLERANCE = 1e-9
@@ -230,6 +231,57 @@ def replay(results_dir: str | Path = "results", n: int = 3) -> IntegrityReport:
     return report
 
 
+def _measure_repair_delta_scale() -> dict[str, Any]:
+    """Measure the repair delta scale by probing the real ``event_delta``.
+
+    Four deterministic probes are run against the base problem: a room-only
+    change, a same-day slot change, a day change, and a room-only change of a
+    shared (multi-section) event.  The measured values must match the scale the
+    repair engine implements; if a probe cannot be built the preflight fails
+    loudly instead of guessing.
+    """
+
+    problem = build_problem(load_dataset_by_id("base"))
+    single_idx = next(
+        (index for index, event in enumerate(problem.events) if len(event.section_ids) == 1),
+        None,
+    )
+    multi_idx = next(
+        (index for index, event in enumerate(problem.events) if len(event.section_ids) > 1),
+        None,
+    )
+    if single_idx is None or multi_idx is None:
+        raise RuntimeError(
+            "cannot measure repair delta scale: base dataset needs at least one "
+            "single-section event and one multi-section event"
+        )
+    if len(problem.room_ids) < 2:
+        raise RuntimeError(
+            "cannot measure repair delta scale: base dataset needs at least two rooms"
+        )
+    slots_per_day = problem.config.slots_per_day
+    measured = {
+        "room_only": event_delta(problem, single_idx, (0, 0), (0, 1)),
+        "same_day_slot": event_delta(problem, single_idx, (0, 0), (1, 0)),
+        "day_change": event_delta(problem, single_idx, (0, 0), (slots_per_day, 0)),
+        "extra_section": (
+            event_delta(problem, multi_idx, (0, 0), (0, 1))
+            - event_delta(problem, single_idx, (0, 0), (0, 1))
+        ),
+    }
+    expected = {
+        "room_only": 1,
+        "same_day_slot": 2,
+        "day_change": 3,
+        "extra_section": len(problem.events[multi_idx].section_ids) - 1,
+    }
+    if measured != expected:
+        raise RuntimeError(
+            f"unexpected repair delta scale: measured {measured}, expected {expected}"
+        )
+    return measured
+
+
 def preflight(
     results_dir: str | Path = "results",
     *,
@@ -253,7 +305,9 @@ def preflight(
         "dirty_tree": manifest_module.git_info().get("git_dirty"),
         "datasets": manifest_module.dataset_info(("base", "scaled_50", "scaled_150")),
         "config": manifest_module.config_flags(),
-        "repair_penalty_scale": float(load_dataset_by_id("base").config.hard_weight),
+        "hard_weight": float(load_dataset_by_id("base").config.hard_weight),
+        "lambda_perturbation": float(resolve_repair_params(None)["lambda_perturbation"]),
+        "repair_delta_scale": _measure_repair_delta_scale(),
         "planned": plan,
         "calibration": (
             manifest_module.calibrate_machine(workers, seconds=2.0) if calibrate else None

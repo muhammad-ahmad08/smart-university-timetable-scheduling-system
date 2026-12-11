@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from timetabler.experiments.datasets import problem
+from timetabler.experiments.integrity import preflight
 from timetabler.experiments.manifest import (
     build_manifest,
     calibration_warning,
@@ -125,6 +127,24 @@ def test_manifest_hash_is_deterministic_and_fields_exist() -> None:
     assert manifest["datasets"]["scaled_50"]["events"] > 0
     assert manifest["config"]["weights"]["S1"] == 10.0
     json.dumps(manifest)
+
+
+def test_preflight_reports_config_and_repair_scale() -> None:
+    payload = preflight("unused", suite="e1", calibrate=False, save=False)
+
+    assert payload["config"]["friday_break_is_hard"] is False
+    assert payload["config"]["reserved_blocks"] == []
+    assert payload["hard_weight"] == 1000.0
+    assert payload["lambda_perturbation"] == 20.0
+    assert "repair_penalty_scale" not in payload
+
+    scale = payload["repair_delta_scale"]
+    assert scale["room_only"] == 1
+    assert scale["same_day_slot"] == 2
+    assert scale["day_change"] == 3
+    base = problem("base")
+    shared = next(event for event in base.events if len(event.section_ids) > 1)
+    assert scale["extra_section"] == len(shared.section_ids) - 1
 
 
 def test_calibration_warning_threshold() -> None:

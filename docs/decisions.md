@@ -7,6 +7,32 @@ individual spec documents.
 
 ---
 
+## Final assumptions (no advisor meeting held)
+
+**Date: 2026-12-11.** No advisor meeting could be held, so the following are our
+own assumptions for the experiment pass, not advisor decisions. They are now
+final for that pass.
+
+- **ASSUMPTION D1 — no reserved blocks.** `reserved_blocks` is empty in
+  `data/base`, `data/scaled_50` and `data/scaled_150`, so no CSP hours exist in
+  the dataset and **S9 is constant 0**.
+- **ASSUMPTION D2 — Friday break is soft.** `friday_break_is_hard` is `False`
+  and `friday_break_slots` is `[27]`: S8 (weight 20) discourages classes in
+  Friday slot 27 but still allows them. A hard break was considered and
+  rejected because it would raise lecture-room utilisation from about 94% to
+  about 97% and invalidate the earlier feasibility measurements.
+- **ASSUMPTION — repair perturbation scale.** A day change (3) is worse than a
+  same-day slot change (2), which is worse than a room-only change (1), with
+  `+(sections - 1)` for shared events and `lambda_perturbation = 20`.
+- **X1–X10 are final for the experiment pass** (they are no longer
+  provisional); the X8 stress calibration in §13.2 still applies.
+
+These results hold only under these assumptions. Changing any of these rules
+(for example making the Friday break hard or adding reserved blocks) requires
+regenerating `data/` and re-running the experiments.
+
+---
+
 ## 1. Scope
 
 Spec 3 delivers:
@@ -605,7 +631,7 @@ The full repository suite, including both slow base integration tests, passed
 | C8 | Soft-cost delta | Old and new problems each use their own static normalisers. | `delta_soft` is the honest planner-facing number; E9 compares repair/full-resolve on the same new problem. |
 | C9 | Versions/diff location | `timetabler/repair/versions.py`, GUI-free. | Spec 6 only displays snapshots and CSV rows. |
 
-**Provisional delta scale.** `event_delta` currently uses room-only = 1, same-day slot change = 2, day change = 3, plus `sections - 1` for shared events. This is the PRD assumption and remains **provisional pending the advisor meeting**; the scale lives only in `timetabler/repair/perturbation.py` so it can be changed in one place.
+**Final delta scale (ASSUMPTION, no advisor meeting).** `event_delta` uses room-only = 1, same-day slot change = 2, day change = 3, plus `sections - 1` for shared events. This is the PRD assumption and is final for the experiment pass; the scale lives only in `timetabler/repair/perturbation.py` so it can be changed in one place.
 
 ### 11.2 Implementation notes and explicit deviations
 
@@ -687,11 +713,11 @@ outside `timetabler/`.
 
 ## 13. Spec 7 — experiments, statistics and report assets
 
-### 13.1 Provisional decisions (X1–X10)
+### 13.1 Final decisions (X1–X10)
 
-These defaults implement the corrected Spec 7 and remain **provisional until the
-advisor meeting**. They are recorded here so the real pass can be replayed and
-audited.
+These defaults implement the corrected Spec 7 and are **final for the experiment
+pass** (no advisor meeting was held; see “Final assumptions” above). They are
+recorded here so the pass can be replayed and audited.
 
 | # | Decision | Implemented default | Why / how to change |
 | :--- | :--- | :--- | :--- |
@@ -775,4 +801,4 @@ Final gate numbers after the complete implementation:
 - preflight calibration on the 8-core machine with 2 workers: serial
   1083.2 evals/s, parallel 1052.5 evals/s, ratio 0.972 (no warning).
 
-The real 282-task pass is intentionally deferred until the advisor meeting.
+The real 282-task pass is a separate step and is not started by this documentation change. It runs under the final assumptions recorded at the top of this file.

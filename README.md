@@ -108,8 +108,11 @@ results/
 
 `report-pack` copies the tables, figures, captions, numbers and report into
 `results/report/`; add `--archive-runs` to include the raw records as a ZIP.
-The real pass is deliberately not run until the advisor meeting; the decision
-log records the provisional choices and the measured X8 stress calibration.
+The real pass is a separate step and has not been started. No advisor meeting
+was held, so `docs/decisions.md` records the final assumptions used for the
+pass: no reserved blocks (S9 constant 0), a soft Friday break at slot 27
+(S8 weight 20), and the repair perturbation scale 3 > 2 > 1 with
+`lambda_perturbation = 20`.
 
 ## Tests
 

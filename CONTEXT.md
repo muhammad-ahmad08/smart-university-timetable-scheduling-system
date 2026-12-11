@@ -308,7 +308,7 @@ For each event, a `(start_slot, room_idx)` pair is legal only if all of the foll
 6. If `config.friday_break_is_hard`, no occupied slot is in `config.friday_break_slots`.
 7. Any hard `H10` rule hook (if configured) accepts the placement.
 
-`reserved_blocks` are **soft S9 by default** (see Section 5.2). Do not filter them in Spec 2 unless `TimetableConfig` is extended with an explicit hard flag. The Spec 1 lab-block pre-check currently treats them as hard for a conservative feasibility warning; revisit that only if the advisor confirms CSP hours are hard.
+`reserved_blocks` are **soft S9 by default** (see Section 5.2). Do not filter them in Spec 2 unless `TimetableConfig` is extended with an explicit hard flag. The Spec 1 lab-block pre-check currently treats them as hard for a conservative feasibility warning. Final assumption (no advisor meeting): `reserved_blocks` is empty, so S9 is constant 0; adding CSP hours would require regenerating `data/` and re-running the experiments.
 
 Domains must be precomputed and deterministic. If any event has an empty domain on `data/base`, that is a bug or a data problem and should be reported with the filters that removed all candidates.
 
@@ -576,8 +576,9 @@ Level 3 reuses SA over `A ∪ unlock_neighbourhood`; the report neighbourhood
 excludes room type; impossible detection is pre-check then `EmptyDomainError`;
 soft-cost deltas use each problem's own normalisers; versions/diff are GUI-free.
 
-**Provisional assumption.** The `δ` scale (room 1, same-day slot 2, day 3) is
-still pending the advisor meeting and is isolated in
+**Final assumption (no advisor meeting).** The `δ` scale (room 1, same-day slot
+2, day 3, plus `sections - 1` for shared events) with `lambda_perturbation = 20`
+is final for the experiment pass and is isolated in
 `timetabler/repair/perturbation.py`.
 
 **Measured profile.** On base, 20 seeded repairs (10 teacher/10 room) were
@@ -677,5 +678,8 @@ matplotlib/plotly are confined to `analysis/figures.py`, and neither is imported
 by `timetabler/experiments/__init__.py`. All algorithm colours/linestyles/markers
 come from `timetabler/experiments/style.py` (also re-exported by `app.config`).
 Table/figures write `.csv`/`.md`/`.tex` and 300 dpi `.png`/`.json` with captions.
-X1–X10 are provisional until the advisor meeting; X8 stress calibration and all
-measured deviations are in `docs/decisions.md` §13.
+X1–X10 are final for the experiment pass (no advisor meeting was held); X8
+stress calibration and all measured deviations are in `docs/decisions.md` §13.
+The final assumptions are recorded at the top of that file: no reserved blocks
+(S9 constant 0), a soft Friday break at slot 27 (S8 weight 20), and the repair
+scale 3 > 2 > 1 with `lambda_perturbation = 20`.
