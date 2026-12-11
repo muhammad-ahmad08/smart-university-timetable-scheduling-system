@@ -455,7 +455,7 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
         "calibration": {"ratio": 1.0},
     }
     tables = build_all_tables(results, repair, manifest_payload, fairness=fairness)
-    assert set(tables) == {f"T{i}" for i in range(10)}
+    assert set(tables) == {f"T{i}" for i in range(12)}
     assert "time_to_50pct_censored" in tables["T2"].columns
     assert "evals_to_ga_median_median" in tables["T2"].columns
     assert set(tables["T3"]["dataset_id"]) == {"base", "scaled_50", "scaled_150"}
@@ -463,7 +463,7 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
     assert tables["T3"]["growth_exponent"].notna().all()
     for name, frame in tables.items():
         write_table(frame, name, tmp_path / "tables", caption_text=f"{name} caption")
-    for name in (f"T{i}" for i in range(10)):
+    for name in (f"T{i}" for i in range(12)):
         for suffix in (".csv", ".md", ".tex"):
             assert (tmp_path / "tables" / f"{name}{suffix}").is_file()
     captions = (tmp_path / "captions.md").read_text(encoding="utf-8")
@@ -506,7 +506,7 @@ def test_empty_figures_and_tables_do_not_raise(tmp_path: Path) -> None:
 
     empty = pd.DataFrame(columns=list(RESULT_COLUMNS))
     tables = build_all_tables(empty, pd.DataFrame(columns=list(REPAIR_COLUMNS)), None)
-    assert len(tables) == 10
+    assert len(tables) == 12
     figures = build_all_figures(empty, pd.DataFrame(columns=list(REPAIR_COLUMNS)))
     for name, figure in figures.items():
         write_figure(figure, name, tmp_path / "figures", caption_text=name)

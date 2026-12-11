@@ -545,6 +545,67 @@ def table_t9(fairness: pd.DataFrame | None) -> pd.DataFrame:
     return fairness.reindex(columns=columns)
 
 
+def table_conflicts_by_room_class(diagnosis: pd.DataFrame | None) -> pd.DataFrame:
+    """Count diagnosed event-run conflicts by room type and required capacity."""
+
+    columns = ["room_type", "capacity_class", "n_conflicts", "room_class_utilization"]
+    if diagnosis is None or diagnosis.empty:
+        return _empty(columns)
+    counts = diagnosis.groupby(["room_type", "capacity_class"], sort=True)
+    observed = {
+        (str(room_type), str(capacity_class)): group
+        for (room_type, capacity_class), group in counts
+    }
+    rows = []
+    for room_type in ("lecture", "lab"):
+        for capacity_class in ("30", "55"):
+            group = observed.get((room_type, capacity_class))
+            rows.append(
+                {
+                    "room_type": room_type,
+                    "capacity_class": capacity_class,
+                    "n_conflicts": int(len(group)) if group is not None else 0,
+                    "room_class_utilization": (
+                        float(group["room_class_utilization"].mean())
+                        if group is not None and not group.empty else float("nan")
+                    ),
+                }
+            )
+    return pd.DataFrame(rows, columns=columns)
+
+
+def table_conflicts_by_day_period(diagnosis: pd.DataFrame | None) -> pd.DataFrame:
+    """Count diagnosed conflict events for each weekday/period cell."""
+
+    columns = ["day", "period", "n_conflicts"]
+    if diagnosis is None or diagnosis.empty:
+        return _empty(columns)
+    days = (
+        diagnosis[["clash_day_index", "clash_day"]]
+        .dropna()
+        .drop_duplicates()
+        .sort_values("clash_day_index")
+    )
+    periods = (
+        diagnosis[["clash_period_index", "clash_period"]]
+        .dropna()
+        .drop_duplicates()
+        .sort_values("clash_period_index")
+    )
+    counts = diagnosis.groupby(["clash_day_index", "clash_period_index"]).size()
+    rows = []
+    for day in days.itertuples(index=False):
+        for period in periods.itertuples(index=False):
+            rows.append(
+                {
+                    "day": day.clash_day,
+                    "period": period.clash_period,
+                    "n_conflicts": int(counts.get((day.clash_day_index, period.clash_period_index), 0)),
+                }
+            )
+    return pd.DataFrame(rows, columns=columns)
+
+
 def build_all_tables(
     results: pd.DataFrame,
     repair: pd.DataFrame,
@@ -563,7 +624,9 @@ def build_all_tables(
         "T6": table_t6(results, diagnosis),
         "T7": table_t7(results),
         "T8": table_t8(repair),
-    "T9": table_t9(fairness),
+        "T9": table_t9(fairness),
+        "T10": table_conflicts_by_room_class(diagnosis),
+        "T11": table_conflicts_by_day_period(diagnosis),
     }
 
 

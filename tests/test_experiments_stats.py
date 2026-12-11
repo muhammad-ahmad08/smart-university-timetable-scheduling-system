@@ -20,6 +20,8 @@ from timetabler.experiments.analysis.curves import (
 )
 from timetabler.experiments.analysis.diagnosis import (
     LAB_SMALL_DOMAIN,
+    PEAK_CLASH_PERIODS,
+    ROOM_CLASS_PRESSURE_THRESHOLD,
     ROOM_SCARCITY_MAX_ROOMS,
     SHARED_ELECTIVE_MAX_ROOMS,
     TIGHT_TEACHER_RATIO,
@@ -259,6 +261,24 @@ def test_diagnosis_rule_order_and_features(tiny_problem) -> None:
         )
         == "other"
     )
+    room_pressure_features = {
+        "shared_elective": False,
+        "suitable_rooms": 8,
+        "is_lab_block": False,
+        "domain_size": 100,
+        "teacher_availability_ratio": 3.0,
+        "room_class_utilization": ROOM_CLASS_PRESSURE_THRESHOLD + 0.01,
+        "clash_period_index": 0,
+    }
+    assert classify(room_pressure_features) == "room_class_pressure"
+    peak_features = {
+        **room_pressure_features,
+        "room_class_utilization": ROOM_CLASS_PRESSURE_THRESHOLD,
+        "clash_period_index": PEAK_CLASH_PERIODS[0],
+    }
+    assert classify(peak_features) == "peak_slot_clash"
+    # Preserve the existing rule order: a room scarcity match precedes pressure.
+    assert classify({**room_pressure_features, "suitable_rooms": ROOM_SCARCITY_MAX_ROOMS}) == "room_scarcity"
     features = diagnose_event(tiny_problem, tiny_problem.events[0].event_id)
     assert features["event_id"] == tiny_problem.events[0].event_id
     assert features["category"] in {
@@ -266,5 +286,42 @@ def test_diagnosis_rule_order_and_features(tiny_problem) -> None:
         "lab_block_bottleneck",
         "tight_teacher_availability",
         "room_scarcity",
+        "room_class_pressure",
+        "peak_slot_clash",
         "other",
     }
+
+
+def test_diagnosis_conflict_tables_count_room_classes_and_time_cells() -> None:
+    import pandas as pd
+
+    from timetabler.experiments.analysis.tables import (
+        table_conflicts_by_day_period,
+        table_conflicts_by_room_class,
+    )
+
+    diagnosis = pd.DataFrame(
+        [
+            {
+                "room_type": "lecture", "capacity_class": "55", "room_class_utilization": 0.9375,
+                "clash_day": "Mon", "clash_day_index": 0,
+                "clash_period": "10:30-11:30", "clash_period_index": 2,
+            },
+            {
+                "room_type": "lecture", "capacity_class": "30", "room_class_utilization": 0.9375,
+                "clash_day": "Mon", "clash_day_index": 0,
+                "clash_period": "10:30-11:30", "clash_period_index": 2,
+            },
+            {
+                "room_type": "lab", "capacity_class": "55", "room_class_utilization": 0.4,
+                "clash_day": "Tue", "clash_day_index": 1,
+                "clash_period": "11:30-12:30", "clash_period_index": 3,
+            },
+        ]
+    )
+    room_table = table_conflicts_by_room_class(diagnosis)
+    assert room_table.set_index(["room_type", "capacity_class"]).loc[("lecture", "55"), "n_conflicts"] == 1
+    assert room_table.set_index(["room_type", "capacity_class"]).loc[("lab", "30"), "n_conflicts"] == 0
+    day_period = table_conflicts_by_day_period(diagnosis)
+    mon_peak = day_period[(day_period.day == "Mon") & (day_period.period == "10:30-11:30")]
+    assert int(mon_peak.iloc[0].n_conflicts) == 2

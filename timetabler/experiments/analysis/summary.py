@@ -21,6 +21,7 @@ def build_numbers(
     repair: pd.DataFrame,
     *,
     manifest_payload: dict[str, Any] | None = None,
+    diagnosis: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Every headline number with its source table and sample size."""
 
@@ -92,6 +93,26 @@ def build_numbers(
             numbers["headline"][f"e4.{algorithm}.growth_exponent"] = _entry(
                 exponent, "T3", len(size_means)
             )
+    if diagnosis is not None and not diagnosis.empty:
+        category_counts = {
+            str(key): int(value)
+            for key, value in diagnosis["category"].value_counts().sort_index().items()
+        }
+        numbers["headline"]["e7.diagnosis_category_counts"] = _entry(
+            category_counts, "T6", len(diagnosis)
+        )
+    base_pressure = (
+        (((manifest_payload or {}).get("datasets") or {}).get("base") or {})
+        .get("stats", {})
+        .get("room_pressure", {})
+    )
+    for room_type, stats in base_pressure.items():
+        capacity = float(stats.get("capacity_cells", 0))
+        demanded = float(stats.get("demanded_cells", 0))
+        utilization = demanded / capacity if capacity else None
+        numbers["headline"][f"base.{room_type}.room_class_utilization"] = _entry(
+            utilization, "manifest", 1
+        )
         for mode, group in e1.groupby("budget_mode", sort=True):
             ga = group[group["algorithm"] == "ga"]["total_cost"].astype(float)
             sa = group[group["algorithm"] == "sa"]["total_cost"].astype(float)

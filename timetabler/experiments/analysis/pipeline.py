@@ -173,8 +173,11 @@ def _fairness_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
 
 def _diagnosis_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "run_id", "event_id", "teacher_id", "shared_elective", "is_lab_block",
-        "domain_size", "teacher_availability_ratio", "suitable_rooms", "category",
+        "run_id", "event_id", "teacher_id", "room_type", "capacity_class",
+        "audience_size", "shared_elective", "is_lab_block", "domain_size",
+        "teacher_availability_ratio", "suitable_rooms", "room_class_utilization",
+        "clash_count", "clash_slot", "clash_day", "clash_day_index",
+        "clash_period", "clash_period_index", "category",
     ]
     if results.empty:
         return pd.DataFrame(columns=columns)
@@ -186,14 +189,19 @@ def _diagnosis_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
             continue
         problem, solution = loaded
         report = verify(problem, solution)
-        event_ids: set[str] = set()
+        slots_by_event: dict[str, list[int]] = {}
         for violation in report.violations:
-            event_ids.update(violation.event_ids)
-        for event_id in sorted(event_ids):
+            for event_id in violation.event_ids:
+                slots_by_event.setdefault(event_id, []).append(int(violation.slot))
+        for event_id in sorted(slots_by_event):
             if event_id not in problem.event_by_id:
                 continue
-            features = diagnosis_module.diagnose_event(problem, event_id)
+            clash_slots = sorted(set(slots_by_event[event_id]))
+            features = diagnosis_module.diagnose_event(
+                problem, event_id, clash_slot=clash_slots[0]
+            )
             features["run_id"] = row.run_id
+            features["clash_count"] = len(clash_slots)
             rows.append(features)
     return pd.DataFrame(rows, columns=columns)
 
@@ -286,6 +294,14 @@ def analyze_results(
                 " Growth exponent is the OLS slope of log(runtime) on log(event count), "
                 "based on three sizes only (base E1 eval-mode runs plus scaled_50 and scaled_150 E4)."
             )
+        if name == "T6":
+            table_caption += (
+                " Diagnosis rules are ordered: shared elective with <=4 suitable rooms; "
+                "3-slot lab block with domain <80; teacher availability ratio <=2.0; "
+                "<=4 suitable rooms; room-type utilization >90%; peak clash period "
+                "(period indices 2 or 3, selected from the observed upper-quartile E7 "
+                "period distribution); otherwise other."
+            )
         write_table(
             frame,
             name,
@@ -308,6 +324,11 @@ def analyze_results(
                 " Includes base E1 eval-mode runs and scaled E4 runs; the log-log growth "
                 "exponent uses three sizes only."
             )
+        if name == "F6":
+            figure_caption += (
+                " E7 event diagnoses use the ordered thresholds documented in T6; "
+                "period indices 2 and 3 are the observed peak clash periods."
+            )
         write_figure(
             figure,
             name,
@@ -315,7 +336,9 @@ def analyze_results(
             caption_text=figure_caption,
         )
 
-    numbers = build_numbers(results, repair, manifest_payload=manifest_payload)
+    numbers = build_numbers(
+        results, repair, manifest_payload=manifest_payload, diagnosis=diagnosis
+    )
     censored: list[str] = []
     excluded: list[str] = []
     if not results.empty:
