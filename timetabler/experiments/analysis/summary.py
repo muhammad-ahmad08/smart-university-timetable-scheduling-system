@@ -225,6 +225,7 @@ def build_analysis_report(
     excluded: list[str] | None = None,
     mixed_hashes: bool = False,
     missing_experiments: list[str] | None = None,
+    diagnosis: pd.DataFrame | None = None,
 ) -> str:
     """Draft cautious findings; this is an aid, not a conclusions section."""
 
@@ -297,6 +298,56 @@ def build_analysis_report(
                 f"impossible scenarios={impossible['scenario'].nunique()}"
                 f"; reasons: {'; '.join(reasons) if reasons else 'none'}."
             )
+    if diagnosis is not None and not diagnosis.empty:
+        lines.append("")
+        lines.append(f"## E7 diagnosis features (n={len(diagnosis)} event-run conflicts)")
+        for column, label in (
+            ("domain_size", "domain size"),
+            ("suitable_rooms", "suitable rooms"),
+            ("teacher_availability_ratio", "teacher availability ratio"),
+        ):
+            values = diagnosis[column].dropna().astype(float)
+            if values.empty:
+                continue
+            lines.append(
+                f"- {label}: min={values.min():.3g}, p10={values.quantile(.1):.3g}, "
+                f"p25={values.quantile(.25):.3g}, median={values.median():.3g}, "
+                f"p75={values.quantile(.75):.3g}, p90={values.quantile(.9):.3g}, "
+                f"max={values.max():.3g}."
+            )
+        for column, label in (
+            ("room_type", "room type"),
+            ("capacity_class", "capacity class"),
+            ("shared_elective", "shared elective"),
+            ("is_lab_block", "three-slot lab block"),
+            ("clash_day", "clash day"),
+            ("clash_period", "clash period"),
+            ("category", "category"),
+        ):
+            counts = diagnosis[column].value_counts().sort_index().to_dict()
+            lines.append(f"- {label} counts: {json.dumps({str(k): int(v) for k, v in counts.items()})}.")
+        class_counts = (
+            diagnosis.groupby(["room_type", "capacity_class"], sort=True)
+            .size()
+            .to_dict()
+        )
+        lines.append(
+            "- room type × capacity class counts: "
+            + json.dumps({f"{a}/{b}": int(v) for (a, b), v in class_counts.items()})
+            + "."
+        )
+        pressure = (
+            (((manifest_payload or {}).get("datasets") or {}).get("base") or {})
+            .get("stats", {})
+            .get("room_pressure", {})
+        )
+        if pressure:
+            utilization = {
+                room_type: round(float(item["demanded_cells"]) / float(item["capacity_cells"]), 4)
+                for room_type, item in pressure.items()
+                if item.get("capacity_cells")
+            }
+            lines.append(f"- base room-type utilization: {json.dumps(utilization, sort_keys=True)}.")
     lines.append("")
     if censored:
         lines.append("Censored runs (never reached the within-5%-of-best-known threshold): " + ", ".join(sorted(censored)))

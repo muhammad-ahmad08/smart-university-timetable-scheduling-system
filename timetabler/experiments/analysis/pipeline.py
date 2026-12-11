@@ -360,6 +360,7 @@ def analyze_results(
         excluded=excluded,
         mixed_hashes=mixed_hashes,
         missing_experiments=missing,
+        diagnosis=diagnosis,
     )
     write_summary(results_path, numbers, report)
 
