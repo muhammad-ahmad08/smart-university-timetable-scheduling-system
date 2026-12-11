@@ -7,6 +7,7 @@ the shared CSV files.  The parent process is the single writer.
 from __future__ import annotations
 
 import os
+import json
 import traceback
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from timetabler.experiments.suites import (
 )
 from timetabler.constraints import PROFILES, reweight
 from timetabler.model import Problem, build_problem
+from timetabler.repair import DEFAULT_PARAMS as REPAIR_DEFAULT_PARAMS
 from timetabler.repair import full_resolve, random_disruption, repair
 from timetabler.solvers import sa_resolve_params, solve as solve_ga, solve_sa
 
@@ -49,6 +51,75 @@ def _problem_for_record(record: registry.RunRecord, runs_dir: Path) -> Problem:
             f"{report.error_count} error(s)"
         )
     return build_problem(dataset)
+
+
+def _persist_repair_outcome(
+    scenario: ScenarioSpec,
+    strategy: str,
+    result: Any,
+    problem: Problem,
+    runs_dir: Path,
+    run_id: str,
+    dataset_id: str,
+) -> dict[str, Any]:
+    """Save a repair outcome, using a verifiable sidecar for impossible runs."""
+
+    row = repair_row_from_result(
+        scenario, strategy, result, problem=problem, run_id=run_id
+    )
+    if result.status != "impossible" and result.solution is not None:
+        registry.save_repair_run(
+            problem,
+            result,
+            algorithm="repair" if strategy == "repair" else "sa",
+            dataset_id=dataset_id,
+            weights_profile="balanced",
+            source="experiment",
+            runs_dir=runs_dir,
+            run_id=run_id,
+            extra={"experiment": "e9", "scenario": scenario.scenario, "strategy": strategy},
+        )
+        return row
+
+    if result.status != "impossible" or result.solution is not None:
+        raise RuntimeError(
+            f"repair outcome {run_id!r} has status={result.status!r} but no consistent solution state"
+        )
+
+    issues = [issue.model_dump(mode="json") for issue in result.issues]
+    unplaceable = [
+        {"event_id": item.event_id, "reason": item.reason}
+        for item in result.unplaceable
+    ]
+    reason_codes = sorted({str(issue.get("code", "UNKNOWN")) for issue in issues})
+    row.update(
+        {
+            "status": "impossible",
+            "feasible": False,
+            "moved_count": "",
+            "moved_fraction": "",
+            "perturbation": "",
+            "soft_after": "",
+            "delta_soft": "",
+            "repair_cost": "",
+        }
+    )
+    agreement_fields = (
+        "run_id", "scenario", "strategy", "status", "feasible", "runtime_s", "evaluations"
+    )
+    sidecar = {
+        "run_id": run_id,
+        "status": "impossible",
+        "reason_codes": reason_codes,
+        "issues": issues,
+        "unplaceable": unplaceable,
+        "row": {field: row[field] for field in agreement_fields},
+        "git_commit": manifest.git_info().get("git_commit"),
+        "solver_code_hash": manifest.solver_code_hash(),
+    }
+    path = runs_dir / f"{run_id}.impossible.json"
+    path.write_text(json.dumps(sidecar, indent=2, sort_keys=True), encoding="utf-8")
+    return row
 
 
 def run_solve_task(spec: RunSpec, results_dir: str | Path) -> dict[str, Any]:
@@ -106,8 +177,6 @@ def run_repair_task(
     runs_dir = results_path / "runs"
     task_id = scenario.task_id
     try:
-        import json
-
         record_path = runs_dir / f"{baseline_run_id}.json"
         if not record_path.is_file():
             raise RuntimeError(
@@ -127,19 +196,10 @@ def run_repair_task(
 
         result = repair(problem, baseline, disruption, seed=scenario.scenario_seed)
         repair_id = scenario.strategy_run_id("repair")
-        registry.save_repair_run(
-            problem,
-            result,
-            algorithm="repair",
-            dataset_id=dataset_id,
-            weights_profile="balanced",
-            source="experiment",
-            runs_dir=runs_dir,
-            run_id=repair_id,
-            extra={"experiment": "e9", "scenario": scenario.scenario, "strategy": "repair"},
-        )
         rows = [
-            repair_row_from_result(scenario, "repair", result, problem=problem, run_id=repair_id)
+            _persist_repair_outcome(
+                scenario, "repair", result, problem, runs_dir, repair_id, dataset_id
+            )
         ]
 
         solver_params = sa_resolve_params(
@@ -154,30 +214,29 @@ def run_repair_task(
             ("full_resolve_warm", True),
             ("full_resolve_cold", False),
         ):
+            resolve_params = solver_params
+            if result.status == "impossible":
+                # The impossible branch in full_resolve builds its diagnostic
+                # RepairResult using this repair-context setting before solver
+                # params are consumed. Supply it here to avoid the missing-key
+                # failure in that branch; no solver runs for an impossible case.
+                resolve_params = {
+                    **solver_params,
+                    "neighbourhood_days": REPAIR_DEFAULT_PARAMS["neighbourhood_days"],
+                }
             solved = full_resolve(
                 problem,
                 baseline,
                 disruption,
                 algorithm="sa",
-                params=solver_params,
+                params=resolve_params,
                 seed=scenario.scenario_seed,
                 warm_start=warm,
             )
             strategy_id = scenario.strategy_run_id(strategy)
-            registry.save_repair_run(
-                problem,
-                solved,
-                algorithm="sa",
-                dataset_id=dataset_id,
-                weights_profile="balanced",
-                source="experiment",
-                runs_dir=runs_dir,
-                run_id=strategy_id,
-                extra={"experiment": "e9", "scenario": scenario.scenario, "strategy": strategy},
-            )
             rows.append(
-                repair_row_from_result(
-                    scenario, strategy, solved, problem=problem, run_id=strategy_id
+                _persist_repair_outcome(
+                    scenario, strategy, solved, problem, runs_dir, strategy_id, dataset_id
                 )
             )
         return {"ok": True, "run_id": task_id, "task": "repair", "rows": rows, "pid": os.getpid()}

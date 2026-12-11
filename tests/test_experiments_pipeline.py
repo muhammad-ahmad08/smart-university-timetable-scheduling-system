@@ -11,6 +11,7 @@ import pytest
 from app.services.analytics_service import load_results_csv
 from timetabler.experiments.__main__ import main
 from timetabler.experiments.integrity import replay, report_pack, verify_results
+from timetabler.experiments.results import REPAIR_COLUMNS, append_repair_result
 from timetabler.experiments.runner import run_suite
 
 
@@ -74,3 +75,53 @@ def test_dry_run_plan_is_deterministic(tmp_path: Path) -> None:
     assert first.planned_task_ids == second.planned_task_ids
     assert first.planned_by_experiment == second.planned_by_experiment
     assert len(first.planned_task_ids) == first.planned
+
+
+def test_verify_impossible_outcome_sidecar_and_csv_agreement(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    run_id = "exp-e9-scenario7-teacher_unavailable-s7-repair"
+    row = {column: "" for column in REPAIR_COLUMNS}
+    row.update(
+        {
+            "scenario": 7,
+            "scenario_seed": 7,
+            "kind": "teacher_unavailable",
+            "scope": "week",
+            "entity_id": "T-035",
+            "n_slots": 30,
+            "strategy": "repair",
+            "status": "impossible",
+            "level_reached": 0,
+            "affected_events": "[]",
+            "feasible": False,
+            "runtime_s": 0.011,
+            "evaluations": 0,
+            "deterministic": True,
+            "run_id": run_id,
+        }
+    )
+    append_repair_result(tmp_path / "repair_results.csv", row)
+    expected_fields = (
+        "run_id", "scenario", "strategy", "status", "feasible", "runtime_s", "evaluations"
+    )
+    sidecar = {
+        "run_id": run_id,
+        "status": "impossible",
+        "reason_codes": ["E_TEACHER_OVERLOAD"],
+        "issues": [],
+        "unplaceable": [],
+        "row": {field: row[field] for field in expected_fields},
+    }
+    (runs / f"{run_id}.impossible.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+    report = verify_results(tmp_path)
+    assert report.ok, report.errors
+    assert report.details["impossible_outcomes"] == 1
+
+    repair_csv = tmp_path / "repair_results.csv"
+    content = repair_csv.read_text(encoding="utf-8")
+    repair_csv.write_text(content.replace("0.011", "0.012"), encoding="utf-8")
+    tampered = verify_results(tmp_path)
+    assert not tampered.ok
+    assert any(error["field"] == "impossible_outcome" for error in tampered.errors)

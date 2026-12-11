@@ -11,12 +11,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
+import pandas as pd
+
 from timetabler.constraints import evaluate
 from timetabler.data import load_dataset
 from timetabler.experiments import manifest as manifest_module
 from timetabler.experiments import registry
 from timetabler.experiments.datasets import dataset as load_dataset_by_id
-from timetabler.experiments.results import load_failures, load_results, write_results
+from timetabler.experiments.results import (
+    load_failures,
+    load_repair_results,
+    load_results,
+    write_results,
+)
 from timetabler.experiments.runner import estimate_plan
 from timetabler.experiments.suites import N_EVALS, T, e9_scenarios, suite_specs
 from timetabler.model import build_problem, verify
@@ -110,7 +117,9 @@ def verify_results(results_dir: str | Path = "results") -> IntegrityReport:
     }
 
     report = IntegrityReport()
-    record_paths = sorted((results_path / "runs").glob("*.json"))
+    all_json_paths = sorted((results_path / "runs").glob("*.json"))
+    impossible_paths = [path for path in all_json_paths if path.name.endswith(".impossible.json")]
+    record_paths = [path for path in all_json_paths if not path.name.endswith(".impossible.json")]
     verified_map: dict[str, bool] = {}
     for path in record_paths:
         try:
@@ -166,7 +175,59 @@ def verify_results(results_dir: str | Path = "results") -> IntegrityReport:
             mask = frame["run_id"].isin(verified_map)
             frame.loc[mask, "verified"] = frame.loc[mask, "run_id"].map(verified_map)
             write_results(results_path_csv, frame)
+    repair_csv = results_path / "repair_results.csv"
+    impossible_by_id: dict[str, Any] = {}
+    if repair_csv.is_file():
+        repair_frame = load_repair_results(repair_csv)
+        for row in repair_frame[repair_frame["status"] == "impossible"].to_dict("records"):
+            run_id = str(row.get("run_id", ""))
+            impossible_by_id[run_id] = row
+            sidecar_path = results_path / "runs" / f"{run_id}.impossible.json"
+            if not sidecar_path.is_file():
+                report.errors.append(
+                    {"run_id": run_id, "field": "impossible_outcome", "error": "sidecar is missing"}
+                )
+                continue
+            try:
+                sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                if sidecar.get("status") != "impossible" or sidecar.get("run_id") != run_id:
+                    raise ValueError("sidecar run_id/status does not match the CSV row")
+                if not sidecar.get("reason_codes") and not sidecar.get("unplaceable"):
+                    raise ValueError("impossible sidecar has no recorded reason")
+                if str(row.get("feasible", "")).lower() not in {"false", "0"}:
+                    raise ValueError("impossible CSV row must have feasible=False")
+                for field in (
+                    "moved_count", "moved_fraction", "perturbation", "soft_after",
+                    "delta_soft", "repair_cost",
+                ):
+                    if pd.notna(row.get(field)) and row.get(field) != "":
+                        raise ValueError(f"impossible CSV field {field} must be empty")
+                expected_row = sidecar.get("row") or {}
+                for field, expected in expected_row.items():
+                    actual = row.get(field)
+                    if field == "feasible":
+                        matches = bool(actual) == bool(expected)
+                    elif field in {"scenario", "runtime_s", "evaluations"}:
+                        matches = _close(actual, expected)
+                    else:
+                        matches = str(actual) == str(expected)
+                    if not matches:
+                        raise ValueError(
+                            f"CSV field {field}={actual!r} does not match sidecar {expected!r}"
+                        )
+                report.checked += 1
+            except Exception as exc:  # noqa: BLE001 - an invalid sidecar is an integrity error
+                report.errors.append(
+                    {"run_id": run_id, "field": "impossible_outcome", "error": str(exc)}
+                )
+    for sidecar_path in impossible_paths:
+        run_id = sidecar_path.name.removesuffix(".impossible.json")
+        if run_id not in impossible_by_id:
+            report.errors.append(
+                {"run_id": run_id, "field": "impossible_outcome", "error": "CSV row is missing"}
+            )
     report.details["records"] = len(record_paths)
+    report.details["impossible_outcomes"] = len(impossible_paths)
     return report
 
 

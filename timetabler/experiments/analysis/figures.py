@@ -274,16 +274,32 @@ def figure_f8(repair: pd.DataFrame):
         return _empty("F8 Repair", "No E9 repair data available")
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
     strategies = sorted(repair["strategy"].unique())
-    data = [repair[repair["strategy"] == strategy]["moved_count"].astype(float).tolist() for strategy in strategies]
-    axes[0].boxplot(data, tick_labels=strategies)
+    successful = repair[repair["status"] != "impossible"]
+    data = [successful[successful["strategy"] == strategy]["moved_count"].dropna().astype(float).tolist() for strategy in strategies]
+    if any(data):
+        axes[0].boxplot(data, tick_labels=strategies)
+    else:
+        axes[0].text(0.5, 0.5, "No successful outcomes", ha="center", va="center", transform=axes[0].transAxes)
+        axes[0].set_xticks(range(1, len(strategies) + 1), strategies)
     axes[0].set_ylabel("moved events")
-    axes[0].set_title("F8 moves per strategy")
+    axes[0].set_title("F8 moves per strategy (impossible excluded)")
     axes[0].tick_params(axis="x", rotation=25)
     runtimes = [float(repair[repair["strategy"] == strategy]["runtime_s"].median()) for strategy in strategies]
     axes[1].bar(strategies, runtimes, color=ALGORITHM_COLORS["sa"])
     axes[1].set_ylabel("median runtime (s)")
     axes[1].set_title("F8 runtime per strategy")
     axes[1].tick_params(axis="x", rotation=25)
+    impossible = repair[repair["status"] == "impossible"]
+    reasons = sorted(
+        {
+            str(reason)
+            for reason in impossible.get("impossible_reason", pd.Series(dtype=str)).tolist()
+            if str(reason).strip()
+        }
+    )
+    count = int(impossible["scenario"].nunique())
+    reason_text = "; ".join(reasons) if reasons else "none recorded"
+    fig.suptitle(f"Impossible scenarios: {count}; reasons: {reason_text}", fontsize=8)
     fig.tight_layout()
     return fig
 

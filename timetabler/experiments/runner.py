@@ -8,6 +8,7 @@ import json
 import random
 import sys
 import time
+import csv
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from typing import Any, Callable, Sequence
 from . import manifest
 from .datasets import dataset_ids as all_dataset_ids
 from .results import (
+    FAILURE_COLUMNS,
     append_failure,
     append_repair_result,
     append_result,
@@ -162,7 +164,9 @@ def _completed_scenarios(results_dir: Path, scenarios: Sequence[ScenarioSpec]) -
             for strategy in ("repair", "full_resolve_warm", "full_resolve_cold")
         ]
         if all(run_id in existing for run_id in ids) and all(
-            (results_dir / "runs" / f"{run_id}.json").is_file() for run_id in ids
+            (results_dir / "runs" / f"{run_id}.json").is_file()
+            or (results_dir / "runs" / f"{run_id}.impossible.json").is_file()
+            for run_id in ids
         ):
             done.add(scenario.task_id)
     return done
@@ -184,6 +188,25 @@ def _record_failure(results_dir: Path, outcome: TaskOutcome) -> None:
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         },
     )
+
+
+def _resolve_failure(results_dir: Path, run_id: str) -> None:
+    """Move a previously failed task's audit row out of the active retry list."""
+
+    failures_path = results_dir / "failures.csv"
+    frame = load_failures(failures_path)
+    if frame.empty:
+        return
+    resolved = frame[frame["run_id"].astype(str) == str(run_id)]
+    if resolved.empty:
+        return
+    remaining = frame[frame["run_id"].astype(str) != str(run_id)]
+    resolved_path = results_dir / "failures_resolved.csv"
+    for row in resolved.to_dict("records"):
+        append_failure(resolved_path, row)
+    temp = failures_path.with_name(".failures.csv.tmp")
+    remaining.reindex(columns=list(FAILURE_COLUMNS)).to_csv(temp, index=False)
+    temp.replace(failures_path)
 
 
 def _execute_solve(task: SolveTask, spec: RunSpec, results_dir: Path) -> TaskOutcome:
@@ -418,6 +441,7 @@ def run_suite(
             for row in outcome.get("rows", []):
                 append_repair_result(results_path / "repair_results.csv", row)
             succeeded += 1
+            _resolve_failure(results_path, str(outcome.get("run_id", "")))
             summary = outcome.get("rows", [{}])[0]
             print(
                 f"[{succeeded + skipped}/{plan['counts']['total']}] e9 "
@@ -427,6 +451,7 @@ def run_suite(
         else:
             append_result(results_path / "results.csv", outcome["row"])
             succeeded += 1
+            _resolve_failure(results_path, str(outcome.get("run_id", "")))
             row = outcome["row"]
             print(
                 f"[{succeeded + skipped}/{plan['counts']['total']}] "

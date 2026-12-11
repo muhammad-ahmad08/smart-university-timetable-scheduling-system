@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
 
 from timetabler.experiments import manifest, runner
-from timetabler.experiments.results import RESULT_COLUMNS, load_failures, load_repair_results, load_results
+from timetabler.experiments.results import (
+    REPAIR_COLUMNS,
+    RESULT_COLUMNS,
+    append_repair_result,
+    load_failures,
+    load_repair_results,
+    load_results,
+)
 from timetabler.experiments.runner import run_suite
-from timetabler.experiments.suites import RunSpec, ScenarioSpec
+from timetabler.experiments.suites import RunSpec, ScenarioSpec, e9_scenarios
+from timetabler.experiments import worker
 
 _FAKE_COUNTER = 0
 
@@ -157,6 +166,99 @@ def test_runner_failures_and_retry(tmp_path: Path) -> None:
     )
     assert second.completed == 4 and second.failed == 0
     assert len(load_results(tmp_path / "results.csv")) == 8
+    assert load_failures(tmp_path / "failures.csv").empty
+    assert len(load_failures(tmp_path / "failures_resolved.csv")) == 4
+
+
+def test_impossible_scenario_outcome_is_complete_for_resume(tmp_path: Path) -> None:
+    scenario = e9_scenarios()[7]
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    for strategy in ("repair", "full_resolve_warm", "full_resolve_cold"):
+        run_id = scenario.strategy_run_id(strategy)
+        row = {column: "" for column in REPAIR_COLUMNS}
+        row.update(
+            {
+                "scenario": scenario.scenario,
+                "scenario_seed": scenario.scenario_seed,
+                "kind": scenario.kind,
+                "scope": "week",
+                "entity_id": "T-035",
+                "n_slots": 30,
+                "strategy": strategy,
+                "status": "impossible",
+                "level_reached": 0,
+                "affected_events": "[]",
+                "feasible": False,
+                "runtime_s": 0.01,
+                "evaluations": 0,
+                "deterministic": True,
+                "run_id": run_id,
+            }
+        )
+        append_repair_result(tmp_path / "repair_results.csv", row)
+        if strategy == "repair":
+            (runs / f"{run_id}.impossible.json").write_text(
+                json.dumps({"run_id": run_id, "status": "impossible"}), encoding="utf-8"
+            )
+        else:
+            (runs / f"{run_id}.json").write_text(
+                json.dumps({"run_id": run_id}), encoding="utf-8"
+            )
+
+    assert scenario.task_id in runner._completed_scenarios(tmp_path, [scenario])
+
+
+def test_impossible_repair_persists_sidecar_without_saving_run(
+    tmp_path: Path, tiny_problem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = e9_scenarios()[7]
+    disruption = SimpleNamespace(kind="teacher_unavailable", slots=tuple(range(30)), entity_id="T-035")
+    issue = SimpleNamespace(
+        model_dump=lambda **_kwargs: {
+            "level": "ERROR",
+            "code": "E_TEACHER_OVERLOAD",
+            "entity_id": "T-035",
+            "message": "no weekly availability",
+        }
+    )
+    result = SimpleNamespace(
+        status="impossible",
+        solution=None,
+        disruption=disruption,
+        level_reached=0,
+        affected_events=("event-1",),
+        moved_count=0,
+        neighbourhood_size=1,
+        moved_fraction=0.0,
+        perturbation=0.0,
+        soft_before=1.0,
+        soft_after=None,
+        delta_soft=None,
+        repair_cost=None,
+        feasible=False,
+        runtime_s=0.012,
+        evaluations=0,
+        deterministic=True,
+        issues=[issue],
+        unplaceable=[SimpleNamespace(event_id="event-1", reason="no legal slot")],
+    )
+    monkeypatch.setattr(
+        worker.registry,
+        "save_repair_run",
+        lambda *args, **kwargs: pytest.fail("impossible outcomes must not call save_repair_run"),
+    )
+
+    run_id = scenario.strategy_run_id("repair")
+    row = worker._persist_repair_outcome(
+        scenario, "repair", result, tiny_problem, tmp_path, run_id, "base"
+    )
+    assert row["status"] == "impossible" and row["feasible"] is False
+    for key in ("moved_count", "moved_fraction", "perturbation", "soft_after", "delta_soft", "repair_cost"):
+        assert row[key] == ""
+    assert row["runtime_s"] == 0.012 and row["evaluations"] == 0
+    sidecar = json.loads((tmp_path / f"{run_id}.impossible.json").read_text(encoding="utf-8"))
+    assert sidecar["reason_codes"] == ["E_TEACHER_OVERLOAD"]
 
 
 def test_runner_dry_run_and_smoke_plan(tmp_path: Path) -> None:

@@ -357,6 +357,67 @@ def test_empty_figures_and_tables_do_not_raise(tmp_path: Path) -> None:
         write_figure(figure, name, tmp_path / "figures", caption_text=name)
 
 
+def test_impossible_repair_rows_are_excluded_from_move_statistics_and_reported() -> None:
+    import pandas as pd
+
+    from timetabler.experiments.analysis.figures import figure_f8
+    from timetabler.experiments.analysis.summary import build_analysis_report, build_numbers
+    from timetabler.experiments.analysis.tables import table_t8
+
+    repair = _synthetic_repair()
+    for strategy in ("repair", "full_resolve_warm", "full_resolve_cold"):
+        row = {column: "" for column in REPAIR_COLUMNS}
+        row.update(
+            {
+                "scenario": 2,
+                "scenario_seed": 2,
+                "kind": "teacher_unavailable",
+                "scope": "week",
+                "entity_id": "T-035",
+                "n_slots": 30,
+                "strategy": strategy,
+                "status": "impossible",
+                "level_reached": 0,
+                "affected_events": "[]",
+                "moved_count": float("nan"),
+                "neighbourhood_size": 6,
+                "moved_fraction": float("nan"),
+                "perturbation": float("nan"),
+                "soft_before": 10.0,
+                "soft_after": float("nan"),
+                "delta_soft": float("nan"),
+                "repair_cost": float("nan"),
+                "feasible": False,
+                "runtime_s": 0.01,
+                "evaluations": 0,
+                "deterministic": True,
+                "run_id": f"e9-{strategy}-2",
+                "impossible_reason": "E_TEACHER_OVERLOAD: no weekly availability",
+            }
+        )
+        repair = pd.concat([repair, pd.DataFrame([row])], ignore_index=True)
+
+    t8 = table_t8(repair).set_index("strategy")
+    for strategy in ("repair", "full_resolve_warm", "full_resolve_cold"):
+        assert t8.loc[strategy, "n"] == 3
+        assert t8.loc[strategy, "n_non_impossible"] == 2
+        assert t8.loc[strategy, "n_impossible_scenarios"] == 1
+        assert t8.loc[strategy, "success_rate"] == pytest.approx(2 / 3)
+        assert t8.loc[strategy, "moves_median"] == pytest.approx(2.5)
+        assert "E_TEACHER_OVERLOAD" in t8.loc[strategy, "impossible_reasons"]
+
+    figure = figure_f8(repair)
+    assert "Impossible scenarios: 1" in figure._suptitle.get_text()
+    assert "E_TEACHER_OVERLOAD" in figure._suptitle.get_text()
+
+    numbers = build_numbers(pd.DataFrame(), repair)
+    assert numbers["headline"]["e9.impossible_scenarios"]["value"] == 1
+    assert "E_TEACHER_OVERLOAD" in numbers["headline"]["e9.impossible_reasons"]["value"][0]
+    report = build_analysis_report(pd.DataFrame(), repair)
+    assert "impossible scenarios=1" in report
+    assert "E_TEACHER_OVERLOAD" in report
+
+
 def test_no_hex_colour_literals_in_figures_or_tables() -> None:
     import re
 

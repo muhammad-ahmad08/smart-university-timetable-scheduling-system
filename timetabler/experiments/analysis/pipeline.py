@@ -43,6 +43,37 @@ def _history_rows(path: Path) -> list[dict[str, float]]:
     return rows
 
 
+def _attach_impossible_reasons(results_path: Path, repair: pd.DataFrame) -> pd.DataFrame:
+    """Add human-readable reasons from impossible-outcome sidecars for reporting."""
+
+    if repair.empty:
+        repair["impossible_reason"] = pd.Series(dtype=str)
+        return repair
+    reasons_by_id: dict[str, str] = {}
+    for sidecar_path in (results_path / "runs").glob("*.impossible.json"):
+        try:
+            payload = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        details = [str(code) for code in payload.get("reason_codes", [])]
+        details.extend(
+            str(issue.get("message", ""))
+            for issue in payload.get("issues", [])
+            if issue.get("message")
+        )
+        details.extend(
+            f"{item.get('event_id')}: {item.get('reason')}"
+            for item in payload.get("unplaceable", [])
+        )
+        reasons_by_id[str(payload.get("run_id", sidecar_path.name))] = "; ".join(
+            dict.fromkeys(details)
+        )
+    repair = repair.copy()
+    mapped = repair["run_id"].astype(str).map(reasons_by_id)
+    repair["impossible_reason"] = mapped.astype("string").fillna("").astype(str)
+    return repair
+
+
 def _update_derived(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     if results.empty:
         return results
@@ -181,7 +212,9 @@ def analyze_results(
 
     results_path = Path(results_dir)
     results = load_results(results_path / "results.csv")
-    repair = load_repair_results(results_path / "repair_results.csv")
+    repair = _attach_impossible_reasons(
+        results_path, load_repair_results(results_path / "repair_results.csv")
+    )
     verification = None
     if not skip_verify:
         from timetabler.experiments.integrity import verify_results

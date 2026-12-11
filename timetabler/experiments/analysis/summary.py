@@ -62,12 +62,54 @@ def build_numbers(
             numbers["headline"][f"e6.{mode}.ga_median"] = _entry(float(ga.median()), "T5", len(ga))
             numbers["headline"][f"e6.{mode}.sa_median"] = _entry(float(sa.median()), "T5", len(sa))
     if not repair.empty:
+        impossible = repair[repair["status"] == "impossible"]
+        impossible_reasons = sorted(
+            {
+                str(reason)
+                for reason in impossible.get("impossible_reason", pd.Series(dtype=str)).tolist()
+                if str(reason).strip()
+            }
+        )
+        numbers["headline"]["e9.impossible_scenarios"] = _entry(
+            int(impossible["scenario"].nunique()), "T8", len(repair)
+        )
+        numbers["headline"]["e9.impossible_reasons"] = _entry(
+            impossible_reasons, "T8", len(impossible)
+        )
         for strategy, group in repair.groupby("strategy", sort=True):
+            successful = group[group["status"] != "impossible"]
+            moved = successful["moved_count"].dropna().astype(float)
+            perturbation = successful["perturbation"].dropna().astype(float)
+            delta_soft = successful["delta_soft"].dropna().astype(float)
+            strategy_impossible = group[group["status"] == "impossible"]
+            strategy_reasons = sorted(
+                {
+                    str(reason)
+                    for reason in strategy_impossible.get("impossible_reason", pd.Series(dtype=str)).tolist()
+                    if str(reason).strip()
+                }
+            )
             numbers["headline"][f"e9.{strategy}.moves_median"] = _entry(
-                float(group["moved_count"].median()), "T8", len(group)
+                float(moved.median()) if not moved.empty else None, "T8", len(moved)
+            )
+            numbers["headline"][f"e9.{strategy}.perturbation_median"] = _entry(
+                float(perturbation.median()) if not perturbation.empty else None,
+                "T8",
+                len(perturbation),
+            )
+            numbers["headline"][f"e9.{strategy}.delta_soft_median"] = _entry(
+                float(delta_soft.median()) if not delta_soft.empty else None,
+                "T8",
+                len(delta_soft),
             )
             numbers["headline"][f"e9.{strategy}.success_rate"] = _entry(
                 float(group["feasible"].mean()), "T8", len(group)
+            )
+            numbers["headline"][f"e9.{strategy}.impossible_scenarios"] = _entry(
+                int(strategy_impossible["scenario"].nunique()), "T8", len(group)
+            )
+            numbers["headline"][f"e9.{strategy}.impossible_reasons"] = _entry(
+                strategy_reasons, "T8", len(strategy_impossible)
             )
             numbers["headline"][f"e9.{strategy}.runtime_median"] = _entry(
                 float(group["runtime_s"].median()), "T8", len(group)
@@ -129,9 +171,24 @@ def build_analysis_report(
     lines.append("")
     if not repair.empty:
         for strategy, group in repair.groupby("strategy", sort=True):
+            impossible = group[group["status"] == "impossible"]
+            successful = group[group["status"] != "impossible"]
+            moves = successful["moved_count"].dropna().astype(float)
+            reasons = sorted(
+                {
+                    str(reason)
+                    for reason in impossible.get("impossible_reason", pd.Series(dtype=str)).tolist()
+                    if str(reason).strip()
+                }
+            )
             lines.append(
-                f"- E9 {strategy}: median moves {group['moved_count'].median():.1f}, "
-                f"success {group['feasible'].mean():.2f} (n={len(group)})."
+                f"- E9 {strategy}: median moves "
+                f"{moves.median():.1f}" if not moves.empty else f"- E9 {strategy}: median moves n/a"
+            )
+            lines[-1] += (
+                f" (n={len(moves)}), success {group['feasible'].mean():.2f} "
+                f"(n={len(group)}), impossible scenarios={impossible['scenario'].nunique()}"
+                f"; reasons: {'; '.join(reasons) if reasons else 'none'}."
             )
     lines.append("")
     if censored:

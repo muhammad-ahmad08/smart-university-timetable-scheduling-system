@@ -394,24 +394,39 @@ def table_t7(results: pd.DataFrame) -> pd.DataFrame:
 
 def table_t8(repair: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "strategy", "n", "moves_median", "moves_q1", "moves_q3", "moved_fraction_median",
-        "delta_soft_median", "runtime_median", "success_rate", "level_distribution",
+        "strategy", "n", "n_non_impossible", "n_impossible_scenarios", "impossible_reasons",
+        "moves_median", "moves_q1", "moves_q3", "moved_fraction_median",
+        "perturbation_median", "delta_soft_median", "runtime_median", "success_rate",
+        "level_distribution",
     ]
     if repair.empty:
         return _empty(columns)
     rows = []
     for strategy, group in repair.groupby("strategy", sort=True):
-        moves = _iqr(group["moved_count"])
+        impossible = group[group["status"] == "impossible"]
+        successful = group[group["status"] != "impossible"]
+        moves = _iqr(successful["moved_count"])
         levels = group["level_reached"].value_counts().sort_index()
+        reasons = sorted(
+            {
+                str(reason)
+                for reason in impossible.get("impossible_reason", pd.Series(dtype=str)).tolist()
+                if str(reason).strip()
+            }
+        )
         rows.append(
             {
                 "strategy": strategy,
                 "n": len(group),
+                "n_non_impossible": len(successful),
+                "n_impossible_scenarios": int(impossible["scenario"].nunique()),
+                "impossible_reasons": "; ".join(reasons),
                 "moves_median": moves[0],
                 "moves_q1": moves[1],
                 "moves_q3": moves[2],
-                "moved_fraction_median": float(group["moved_fraction"].median()),
-                "delta_soft_median": float(group["delta_soft"].median()),
+                "moved_fraction_median": float(successful["moved_fraction"].median()),
+                "perturbation_median": float(successful["perturbation"].median()),
+                "delta_soft_median": float(successful["delta_soft"].median()),
                 "runtime_median": float(group["runtime_s"].median()),
                 "success_rate": float(group["feasible"].mean()),
                 "level_distribution": json.dumps({str(key): int(value) for key, value in levels.items()}),
