@@ -425,19 +425,25 @@ def table_t7(results: pd.DataFrame) -> pd.DataFrame:
 
 def table_t8(repair: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "strategy", "n", "n_non_impossible", "n_impossible_scenarios", "impossible_reasons",
+        "strategy", "n", "n_solvable", "n_impossible_scenarios", "impossible_reasons",
+        "successes_all", "successes_solvable", "status_distribution", "level_distribution",
         "moves_median", "moves_q1", "moves_q3", "moved_fraction_median",
-        "perturbation_median", "delta_soft_median", "runtime_median", "success_rate",
-        "level_distribution",
+        "perturbation_median", "perturbation_q1", "perturbation_q3",
+        "delta_soft_median", "delta_soft_q1", "delta_soft_q3",
+        "runtime_median", "runtime_q1", "runtime_q3", "success_rate",
     ]
     if repair.empty:
         return _empty(columns)
     rows = []
     for strategy, group in repair.groupby("strategy", sort=True):
         impossible = group[group["status"] == "impossible"]
-        successful = group[group["status"] != "impossible"]
-        moves = _iqr(successful["moved_count"])
+        solvable = group[group["status"] != "impossible"]
+        moves = _iqr(solvable["moved_count"])
+        perturbation = _iqr(solvable["perturbation"])
+        delta_soft = _iqr(solvable["delta_soft"])
+        runtime = _iqr(solvable["runtime_s"])
         levels = group["level_reached"].value_counts().sort_index()
+        statuses = group["status"].value_counts().sort_index()
         reasons = sorted(
             {
                 str(reason)
@@ -449,18 +455,29 @@ def table_t8(repair: pd.DataFrame) -> pd.DataFrame:
             {
                 "strategy": strategy,
                 "n": len(group),
-                "n_non_impossible": len(successful),
+                "n_solvable": len(solvable),
                 "n_impossible_scenarios": int(impossible["scenario"].nunique()),
                 "impossible_reasons": "; ".join(reasons),
+                "successes_all": f"{int(group['feasible'].sum())}/{len(group)}",
+                "successes_solvable": f"{int(solvable['feasible'].sum())}/{len(solvable)}",
+                "status_distribution": json.dumps(
+                    {str(key): int(value) for key, value in statuses.items()}
+                ),
+                "level_distribution": json.dumps({str(key): int(value) for key, value in levels.items()}),
                 "moves_median": moves[0],
                 "moves_q1": moves[1],
                 "moves_q3": moves[2],
-                "moved_fraction_median": float(successful["moved_fraction"].median()),
-                "perturbation_median": float(successful["perturbation"].median()),
-                "delta_soft_median": float(successful["delta_soft"].median()),
-                "runtime_median": float(group["runtime_s"].median()),
+                "moved_fraction_median": float(solvable["moved_fraction"].median()),
+                "perturbation_median": perturbation[0],
+                "perturbation_q1": perturbation[1],
+                "perturbation_q3": perturbation[2],
+                "delta_soft_median": delta_soft[0],
+                "delta_soft_q1": delta_soft[1],
+                "delta_soft_q3": delta_soft[2],
+                "runtime_median": runtime[0],
+                "runtime_q1": runtime[1],
+                "runtime_q3": runtime[2],
                 "success_rate": float(group["feasible"].mean()),
-                "level_distribution": json.dumps({str(key): int(value) for key, value in levels.items()}),
             }
         )
     return pd.DataFrame(rows, columns=columns)

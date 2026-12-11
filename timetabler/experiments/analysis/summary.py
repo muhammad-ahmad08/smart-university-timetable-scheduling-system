@@ -77,10 +77,11 @@ def build_numbers(
             impossible_reasons, "T8", len(impossible)
         )
         for strategy, group in repair.groupby("strategy", sort=True):
-            successful = group[group["status"] != "impossible"]
-            moved = successful["moved_count"].dropna().astype(float)
-            perturbation = successful["perturbation"].dropna().astype(float)
-            delta_soft = successful["delta_soft"].dropna().astype(float)
+            solvable = group[group["status"] != "impossible"]
+            moved = solvable["moved_count"].dropna().astype(float)
+            perturbation = solvable["perturbation"].dropna().astype(float)
+            delta_soft = solvable["delta_soft"].dropna().astype(float)
+            runtime = solvable["runtime_s"].dropna().astype(float)
             strategy_impossible = group[group["status"] == "impossible"]
             strategy_reasons = sorted(
                 {
@@ -92,8 +93,20 @@ def build_numbers(
             numbers["headline"][f"e9.{strategy}.moves_median"] = _entry(
                 float(moved.median()) if not moved.empty else None, "T8", len(moved)
             )
+            numbers["headline"][f"e9.{strategy}.moves_iqr"] = _entry(
+                [float(moved.quantile(0.25)), float(moved.quantile(0.75))]
+                if not moved.empty else None,
+                "T8",
+                len(moved),
+            )
             numbers["headline"][f"e9.{strategy}.perturbation_median"] = _entry(
                 float(perturbation.median()) if not perturbation.empty else None,
+                "T8",
+                len(perturbation),
+            )
+            numbers["headline"][f"e9.{strategy}.perturbation_iqr"] = _entry(
+                [float(perturbation.quantile(0.25)), float(perturbation.quantile(0.75))]
+                if not perturbation.empty else None,
                 "T8",
                 len(perturbation),
             )
@@ -102,8 +115,20 @@ def build_numbers(
                 "T8",
                 len(delta_soft),
             )
+            numbers["headline"][f"e9.{strategy}.delta_soft_iqr"] = _entry(
+                [float(delta_soft.quantile(0.25)), float(delta_soft.quantile(0.75))]
+                if not delta_soft.empty else None,
+                "T8",
+                len(delta_soft),
+            )
             numbers["headline"][f"e9.{strategy}.success_rate"] = _entry(
                 float(group["feasible"].mean()), "T8", len(group)
+            )
+            numbers["headline"][f"e9.{strategy}.success_count_all"] = _entry(
+                f"{int(group['feasible'].sum())}/{len(group)}", "T8", len(group)
+            )
+            numbers["headline"][f"e9.{strategy}.success_count_solvable"] = _entry(
+                f"{int(solvable['feasible'].sum())}/{len(solvable)}", "T8", len(solvable)
             )
             numbers["headline"][f"e9.{strategy}.impossible_scenarios"] = _entry(
                 int(strategy_impossible["scenario"].nunique()), "T8", len(group)
@@ -112,7 +137,13 @@ def build_numbers(
                 strategy_reasons, "T8", len(strategy_impossible)
             )
             numbers["headline"][f"e9.{strategy}.runtime_median"] = _entry(
-                float(group["runtime_s"].median()), "T8", len(group)
+                float(runtime.median()) if not runtime.empty else None, "T8", len(runtime)
+            )
+            numbers["headline"][f"e9.{strategy}.runtime_iqr"] = _entry(
+                [float(runtime.quantile(0.25)), float(runtime.quantile(0.75))]
+                if not runtime.empty else None,
+                "T8",
+                len(runtime),
             )
     return numbers
 
@@ -194,13 +225,19 @@ def build_analysis_report(
                     if str(reason).strip()
                 }
             )
+            status_distribution = group["status"].value_counts().sort_index().to_dict()
+            level_distribution = group["level_reached"].value_counts().sort_index().to_dict()
             lines.append(
                 f"- E9 {strategy}: median moves "
                 f"{moves.median():.1f}" if not moves.empty else f"- E9 {strategy}: median moves n/a"
             )
             lines[-1] += (
                 f" (n={len(moves)}), success {group['feasible'].mean():.2f} "
-                f"(n={len(group)}), impossible scenarios={impossible['scenario'].nunique()}"
+                f"({int(group['feasible'].sum())}/{len(group)}; "
+                f"{int(successful['feasible'].sum())}/{len(successful)} solvable), "
+                f"status={json.dumps({str(k): int(v) for k, v in status_distribution.items()})}, "
+                f"levels={json.dumps({str(k): int(v) for k, v in level_distribution.items()})}, "
+                f"impossible scenarios={impossible['scenario'].nunique()}"
                 f"; reasons: {'; '.join(reasons) if reasons else 'none'}."
             )
     lines.append("")

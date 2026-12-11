@@ -511,11 +511,15 @@ def test_impossible_repair_rows_are_excluded_from_move_statistics_and_reported()
     t8 = table_t8(repair).set_index("strategy")
     for strategy in ("repair", "full_resolve_warm", "full_resolve_cold"):
         assert t8.loc[strategy, "n"] == 3
-        assert t8.loc[strategy, "n_non_impossible"] == 2
+        assert t8.loc[strategy, "n_solvable"] == 2
         assert t8.loc[strategy, "n_impossible_scenarios"] == 1
         assert t8.loc[strategy, "success_rate"] == pytest.approx(2 / 3)
+        assert t8.loc[strategy, "successes_all"] == "2/3"
+        assert t8.loc[strategy, "successes_solvable"] == "2/2"
         assert t8.loc[strategy, "moves_median"] == pytest.approx(2.5)
         assert "E_TEACHER_OVERLOAD" in t8.loc[strategy, "impossible_reasons"]
+        assert '"repaired": 2' in t8.loc[strategy, "status_distribution"]
+        assert '"impossible": 1' in t8.loc[strategy, "status_distribution"]
 
     figure = figure_f8(repair)
     assert "Impossible scenarios: 1" in figure._suptitle.get_text()
@@ -524,6 +528,8 @@ def test_impossible_repair_rows_are_excluded_from_move_statistics_and_reported()
     numbers = build_numbers(pd.DataFrame(), repair)
     assert numbers["headline"]["e9.impossible_scenarios"]["value"] == 1
     assert "E_TEACHER_OVERLOAD" in numbers["headline"]["e9.impossible_reasons"]["value"][0]
+    assert numbers["headline"]["e9.repair.success_count_all"]["value"] == "2/3"
+    assert numbers["headline"]["e9.repair.success_count_solvable"]["value"] == "2/2"
     report = build_analysis_report(pd.DataFrame(), repair)
     assert "impossible scenarios=1" in report
     assert "E_TEACHER_OVERLOAD" in report
