@@ -470,6 +470,8 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
     assert set(tables) == {f"T{i}" for i in range(13)}
     assert "time_to_50pct_censored" in tables["T2"].columns
     assert "evals_to_ga_median_median" in tables["T2"].columns
+    assert "p_method" in tables["T5"].columns
+    assert set(tables["T5"]["p_method"]) == {"asymptotic"}
     assert set(tables["T3"]["dataset_id"]) == {"base", "scaled_50", "scaled_150"}
     assert len(tables["T3"]) == 6
     assert tables["T3"]["growth_exponent"].notna().all()
@@ -501,6 +503,7 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
 
     numbers = build_numbers(results, repair, manifest_payload=manifest_payload)
     assert numbers["headline"]
+    assert numbers["headline"]["e6.evals.mann_whitney"]["value"]["method"] == "asymptotic"
     assert numbers["headline"]["e4.base.ga.runtime_mean"]["n"] == 3
     assert numbers["headline"]["e4.ga.growth_exponent"]["n"] == 3
     assert all({"value", "source", "n"} <= set(entry) for entry in numbers["headline"].values())

@@ -60,6 +60,9 @@ def test_mann_whitney_matches_scipy_and_cliffs_delta() -> None:
     assert result["U"] == pytest.approx(expected.statistic)
     assert result["p"] == pytest.approx(expected.pvalue)
     assert result["n_a"] == 5 and result["n_b"] == 5
+    assert result["method"] == "asymptotic"
+    assert mann_whitney([1, 2, 3], [4, 5, 6])["method"] == "exact"
+    assert mann_whitney([1, 2, 3], [1, 4, 5])["method"] == "asymptotic"
 
     assert cliffs_delta([3, 4, 5], [1, 2, 0]) == pytest.approx(1.0)
     assert cliffs_delta([1, 2, 3], [1, 2, 3]) == pytest.approx(0.0)

@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from timetabler.experiments.analysis.stats import mann_whitney, summarize
+from timetabler.experiments.analysis.stats import holm, mann_whitney, summarize
 
 
 def teacher_group_tests(teacher_means: pd.DataFrame) -> dict[str, dict[str, Any]]:
@@ -139,6 +139,32 @@ def build_numbers(
             "T12",
             int(result.get("n_a", 0)) + int(result.get("n_b", 0)),
         )
+    if not results.empty:
+        e6_comparisons: list[tuple[str, dict[str, Any], int]] = []
+        for mode, group in e1.groupby("budget_mode", sort=True):
+            ga = group[group["algorithm"] == "ga"]["total_cost"].astype(float)
+            sa = group[group["algorithm"] == "sa"]["total_cost"].astype(float)
+            numbers["headline"][f"e6.{mode}.ga_median"] = _entry(float(ga.median()), "T5", len(ga))
+            numbers["headline"][f"e6.{mode}.sa_median"] = _entry(float(sa.median()), "T5", len(sa))
+            test = mann_whitney(ga.tolist(), sa.tolist())
+            e6_comparisons.append((mode, test, len(ga) + len(sa)))
+        for (mode, test, n), p_holm in zip(
+            e6_comparisons, holm([test["p"] for _, test, _ in e6_comparisons])
+        ):
+            numbers["headline"][f"e6.{mode}.mann_whitney"] = _entry(
+                {
+                    "n_ga": test["n_a"],
+                    "n_sa": test["n_b"],
+                    "U": test["U"],
+                    "p_raw": test["p"],
+                    "p_holm": p_holm,
+                    "method": test["method"],
+                    "cliffs_delta": test["cliffs_delta"],
+                    "magnitude": test["magnitude"],
+                },
+                "T5",
+                n,
+            )
     base_pressure = (
         (((manifest_payload or {}).get("datasets") or {}).get("base") or {})
         .get("stats", {})
@@ -151,11 +177,6 @@ def build_numbers(
         numbers["headline"][f"base.{room_type}.room_class_utilization"] = _entry(
             utilization, "manifest", 1
         )
-        for mode, group in e1.groupby("budget_mode", sort=True):
-            ga = group[group["algorithm"] == "ga"]["total_cost"].astype(float)
-            sa = group[group["algorithm"] == "sa"]["total_cost"].astype(float)
-            numbers["headline"][f"e6.{mode}.ga_median"] = _entry(float(ga.median()), "T5", len(ga))
-            numbers["headline"][f"e6.{mode}.sa_median"] = _entry(float(sa.median()), "T5", len(sa))
     if not repair.empty:
         impossible = repair[repair["status"] == "impossible"]
         impossible_reasons = sorted(

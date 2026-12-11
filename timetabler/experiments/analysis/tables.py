@@ -380,6 +380,7 @@ def table_t5(results: pd.DataFrame) -> pd.DataFrame:
         "sa_sd", "sa_median", "feasibility_ga", "feasibility_sa", "U", "p_raw",
         "p_holm", "cliffs_delta", "magnitude", "bootstrap_low", "bootstrap_high",
         "feasible_soft_ga_median", "feasible_soft_sa_median", "n_feasible_ga", "n_feasible_sa",
+        "p_method",
     ]
     if results.empty:
         return _empty(columns)
@@ -417,6 +418,7 @@ def table_t5(results: pd.DataFrame) -> pd.DataFrame:
                 "p_raw": test["p"],
                 "cliffs_delta": test["cliffs_delta"],
                 "magnitude": test["magnitude"],
+                "p_method": test["method"],
                 "bootstrap_low": low,
                 "bootstrap_high": high,
                 "feasible_soft_ga_median": float(ga_feasible.median()) if not ga_feasible.empty else float("nan"),

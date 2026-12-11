@@ -78,8 +78,12 @@ def mann_whitney(a: Sequence[float], b: Sequence[float]) -> dict:
             "n_b": int(right.size),
             "cliffs_delta": 0.0,
             "magnitude": "negligible",
+            "method": "not_applicable",
         }
-    if np.ptp(np.concatenate([left, right])) == 0.0:
+    combined = np.concatenate([left, right])
+    has_ties = np.unique(combined).size < combined.size
+    method = "exact" if min(left.size, right.size) <= 8 and not has_ties else "asymptotic"
+    if np.ptp(combined) == 0.0:
         return {
             "U": float(left.size * right.size) / 2.0,
             "p": 1.0,
@@ -87,6 +91,7 @@ def mann_whitney(a: Sequence[float], b: Sequence[float]) -> dict:
             "n_b": int(right.size),
             "cliffs_delta": 0.0,
             "magnitude": "negligible",
+            "method": method,
         }
     result = scipy_stats.mannwhitneyu(left, right, alternative="two-sided", method="auto")
     delta = cliffs_delta(left, right)
@@ -97,6 +102,7 @@ def mann_whitney(a: Sequence[float], b: Sequence[float]) -> dict:
         "n_b": int(right.size),
         "cliffs_delta": delta,
         "magnitude": delta_magnitude(delta),
+        "method": method,
     }
 
 
