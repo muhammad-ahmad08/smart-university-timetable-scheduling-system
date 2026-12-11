@@ -48,6 +48,7 @@ def build_numbers(
     manifest_payload: dict[str, Any] | None = None,
     diagnosis: pd.DataFrame | None = None,
     teacher_tests: dict[str, dict[str, Any]] | None = None,
+    capacity_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Every headline number with its source table and sample size."""
 
@@ -177,6 +178,10 @@ def build_numbers(
         numbers["headline"][f"base.{room_type}.room_class_utilization"] = _entry(
             utilization, "manifest", 1
         )
+    if capacity_summary:
+        numbers["headline"]["e9.scenario13.capacity_pools"] = _entry(
+            capacity_summary, "E9 stored disrupted dataset", 2
+        )
     if not repair.empty:
         impossible = repair[repair["status"] == "impossible"]
         impossible_reasons = sorted(
@@ -286,6 +291,7 @@ def build_analysis_report(
     missing_experiments: list[str] | None = None,
     diagnosis: pd.DataFrame | None = None,
     teacher_tests: dict[str, dict[str, Any]] | None = None,
+    capacity_summary: dict[str, Any] | None = None,
 ) -> str:
     """Draft cautious findings; this is an aid, not a conclusions section."""
 
@@ -425,6 +431,26 @@ def build_analysis_report(
         lines.append(
             "T9's teacher-by-run rows are descriptive repeated observations and are not independent."
         )
+    if capacity_summary:
+        lines.append("")
+        lines.append("## E9 scenario 13 capacity-class check")
+        lines.append(
+            "Counts below are event/contact-slot demands for audience >=50 and for all "
+            "events requiring a capacity-55 room; available slots subtract room closures."
+        )
+        for phase in ("before", "after"):
+            snapshot = capacity_summary[phase]
+            lines.append(f"- {phase.title()}: R-107={snapshot['R-107']};")
+            for room_type, values in snapshot["by_room_type"].items():
+                lines.append(
+                    f"  {room_type}: audience>=50 events={values['events_audience_ge_50']} "
+                    f"({values['slots_audience_ge_50']} slots); cap-55 rooms="
+                    f"{values['capacity_55_rooms']} / {values['capacity_55_available_room_slots']} "
+                    f"room-slots; cap-55-required demand={values['slots_requiring_capacity_55']} "
+                    f"({values['capacity_55_demand_utilization']:.1%}); room-type load="
+                    f"{values['room_type_demand_slots']}/{values['room_type_available_room_slots']} "
+                    f"({values['room_type_utilization']:.1%})."
+                )
     lines.append("")
     if censored:
         lines.append("Censored runs (never reached the within-5%-of-best-known threshold): " + ", ".join(sorted(censored)))

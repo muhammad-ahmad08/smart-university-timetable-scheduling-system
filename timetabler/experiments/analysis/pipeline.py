@@ -12,6 +12,7 @@ import pandas as pd
 from timetabler.constraints import evaluate
 from timetabler.data import load_dataset
 from timetabler.experiments import registry
+from timetabler.experiments.datasets import dataset as load_named_dataset
 from timetabler.experiments.analysis import diagnosis as diagnosis_module
 from timetabler.experiments.analysis.curves import (
     BEST_KNOWN_GROUP_KEYS,
@@ -35,7 +36,7 @@ from timetabler.experiments.analysis.tables import (
 from timetabler.experiments.fairness import fairness_summary, teacher_fairness
 from timetabler.experiments.results import load_repair_results, load_results, write_results
 from timetabler.experiments.style import caption
-from timetabler.model import build_problem, verify
+from timetabler.model import build_problem, expand_events, verify
 
 
 def _history_rows(path: Path) -> list[dict[str, float]]:
@@ -207,6 +208,75 @@ def _teacher_mean_penalties(results_path: Path, results: pd.DataFrame) -> pd.Dat
     )
 
 
+def _capacity_pool_summary(results_path: Path, repair: pd.DataFrame) -> dict[str, Any] | None:
+    """Compute before/after capacity-pool pressure for stored E9 scenario 13."""
+
+    partial = repair[
+        (repair["scenario"] == 13)
+        & (repair["strategy"] == "repair")
+    ] if not repair.empty else repair
+    if partial.empty:
+        return None
+    run_id = str(partial.iloc[0]["run_id"])
+    record_path = results_path / "runs" / f"{run_id}.json"
+    if not record_path.is_file():
+        return None
+    record = registry.RunRecord(**json.loads(record_path.read_text(encoding="utf-8")))
+    after_dataset, report = load_dataset(
+        results_path / "runs" / "datasets" / record.dataset_fingerprint
+    )
+    if after_dataset is None:
+        return None
+    before_dataset = load_named_dataset("base")
+
+    def summarize(dataset) -> dict[str, Any]:
+        events = expand_events(dataset)
+        total_slots = dataset.config.total_slots
+        by_type: dict[str, dict[str, Any]] = {}
+        for room_type in ("lecture", "lab"):
+            typed_events = [event for event in events if event.room_type == room_type]
+            rooms = [room for room in dataset.rooms.values() if room.type == room_type]
+            large_events = [event for event in typed_events if event.audience_size >= 50]
+            requires_55 = [event for event in typed_events if event.audience_size > 30]
+            capacity55 = [room for room in rooms if room.capacity >= 50]
+            capacity30 = [room for room in rooms if room.capacity <= 30]
+            cap55_slots = sum(total_slots - len(set(room.closed_slots)) for room in capacity55)
+            cap30_slots = sum(total_slots - len(set(room.closed_slots)) for room in capacity30)
+            cap55_demand = sum(event.duration for event in requires_55)
+            cap30_demand = sum(event.duration for event in typed_events if event.audience_size <= 30)
+            type_demand = sum(event.duration for event in typed_events)
+            type_slots = sum(
+                total_slots - len(set(room.closed_slots)) for room in rooms
+            )
+            by_type[room_type] = {
+                "events_audience_ge_50": len(large_events),
+                "slots_audience_ge_50": sum(event.duration for event in large_events),
+                "events_requiring_capacity_55": len(requires_55),
+                "slots_requiring_capacity_55": cap55_demand,
+                "capacity_55_rooms": len(capacity55),
+                "capacity_55_available_room_slots": cap55_slots,
+                "capacity_55_demand_utilization": cap55_demand / cap55_slots if cap55_slots else None,
+                "capacity_30_rooms": len(capacity30),
+                "capacity_30_available_room_slots": cap30_slots,
+                "capacity_30_compatible_demand_slots": cap30_demand,
+                "room_type_demand_slots": type_demand,
+                "room_type_available_room_slots": type_slots,
+                "room_type_utilization": type_demand / type_slots if type_slots else None,
+            }
+        room = dataset.rooms.get("R-107")
+        return {
+            "by_room_type": by_type,
+            "R-107": None if room is None else {
+                "room_type": room.type,
+                "capacity": room.capacity,
+                "closed_slots": len(room.closed_slots),
+                "available_slots": total_slots - len(set(room.closed_slots)),
+            },
+        }
+
+    return {"before": summarize(before_dataset), "after": summarize(after_dataset)}
+
+
 def _diagnosis_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     columns = [
         "run_id", "event_id", "teacher_id", "room_type", "capacity_class",
@@ -297,6 +367,7 @@ def analyze_results(
     teacher_means = _teacher_mean_penalties(results_path, results)
     teacher_tests = teacher_group_tests(teacher_means)
     diagnosis = _diagnosis_table(results_path, results)
+    capacity_summary = _capacity_pool_summary(results_path, repair)
     if not diagnosis.empty:
         (results_path / "tables").mkdir(parents=True, exist_ok=True)
         diagnosis.to_csv(results_path / "tables" / "diagnosis.csv", index=False)
@@ -308,6 +379,7 @@ def analyze_results(
         fairness=fairness,
         diagnosis=diagnosis,
         teacher_tests=teacher_tests,
+        capacity_summary=capacity_summary,
     )
     e3_timing = table_e3_timing(results)
     tables["E3_timing"] = e3_timing
@@ -386,6 +458,7 @@ def analyze_results(
         manifest_payload=manifest_payload,
         diagnosis=diagnosis,
         teacher_tests=teacher_tests,
+        capacity_summary=capacity_summary,
     )
     censored: list[str] = []
     excluded: list[str] = []
@@ -410,6 +483,7 @@ def analyze_results(
         missing_experiments=missing,
         diagnosis=diagnosis,
         teacher_tests=teacher_tests,
+        capacity_summary=capacity_summary,
     )
     write_summary(results_path, numbers, report)
 
@@ -419,6 +493,7 @@ def analyze_results(
         "fairness": fairness,
         "teacher_means": teacher_means,
         "teacher_tests": teacher_tests,
+        "capacity_summary": capacity_summary,
         "diagnosis": diagnosis,
         "tables": tables,
         "figures": figures,
