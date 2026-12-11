@@ -15,6 +15,7 @@ from timetabler.experiments.manifest import (
     dependency_versions,
     git_info,
     solver_code_hash,
+    write_manifest,
 )
 from timetabler.experiments.results import (
     FAILURE_COLUMNS,
@@ -127,6 +128,52 @@ def test_manifest_hash_is_deterministic_and_fields_exist() -> None:
     assert manifest["datasets"]["scaled_50"]["events"] > 0
     assert manifest["config"]["weights"]["S1"] == 10.0
     json.dumps(manifest)
+
+
+def test_partial_manifest_write_merges_datasets_budgets_suites_and_history(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
+    write_manifest(
+        path,
+        {
+            "created_at": "pass-start",
+            "suite": "all",
+            "suites": ["all"],
+            "git_commit": "pass-commit",
+            "solver_code_hash": "same-hash",
+            "run_counts": {"e1": 40, "total": 282},
+            "budgets": {"T": 60, "N": 30000},
+            "datasets": {"base": {"fingerprint": "fp-base"}},
+            "history": [],
+        },
+    )
+    write_manifest(
+        path,
+        {
+            "created_at": "retry",
+            "suite": "e9",
+            "suites": ["e9"],
+            "git_commit": "fix-commit",
+            "solver_code_hash": "same-hash",
+            "run_counts": {"e9": 20, "total": 20},
+            "budgets": {"resolve_evals": 20000},
+            "datasets": {"scaled_50": {"fingerprint": "fp-50"}},
+            "history": [],
+        },
+    )
+
+    merged = json.loads(path.read_text(encoding="utf-8"))
+    assert merged["suite"] == "all"
+    assert merged["suites"] == ["all", "e9"]
+    assert merged["datasets"] == {
+        "base": {"fingerprint": "fp-base"},
+        "scaled_50": {"fingerprint": "fp-50"},
+    }
+    assert merged["budgets"] == {"N": 30000, "T": 60, "resolve_evals": 20000}
+    assert merged["run_counts"]["total"] == 282
+    assert {entry["git_commit"] for entry in merged["history"]} == {
+        "pass-commit",
+        "fix-commit",
+    }
 
 
 def test_preflight_reports_config_and_repair_scale() -> None:

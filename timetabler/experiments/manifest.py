@@ -221,7 +221,7 @@ def build_manifest(
 
 
 def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
-    """Write atomically; keep earlier pass summaries in ``history``."""
+    """Write atomically, merging partial-pass metadata with the existing file."""
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,17 +231,64 @@ def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
             previous = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             previous = {}
+        payload["datasets"] = {**previous.get("datasets", {}), **payload.get("datasets", {})}
+
+        def union_mapping_values(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+            merged: dict[str, Any] = {}
+            for key in sorted(set(left) | set(right)):
+                values: list[Any] = []
+                for value in (left.get(key), right.get(key)):
+                    if value is None:
+                        continue
+                    values.extend(value if isinstance(value, list) else [value])
+                unique = list(dict.fromkeys(values))
+                merged[key] = unique[0] if len(unique) == 1 else unique
+            return merged
+
+        payload["budgets"] = union_mapping_values(
+            previous.get("budgets", {}), payload.get("budgets", {})
+        )
+        counts = dict(previous.get("run_counts", {}))
+        for key, value in payload.get("run_counts", {}).items():
+            old = counts.get(key)
+            if isinstance(old, (int, float)) and isinstance(value, (int, float)):
+                counts[key] = max(old, value)
+            else:
+                counts[key] = value
+        payload["run_counts"] = counts
+
+        suites = set(previous.get("suites", []))
+        suites.update(payload.get("suites", []))
+        for value in (previous.get("suite"), payload.get("suite")):
+            if value:
+                suites.update(part.strip() for part in str(value).split(",") if part.strip())
+        payload["suites"] = sorted(suites)
+        payload["suite"] = "all" if "all" in suites else ",".join(sorted(suites))
+
         history = list(previous.get("history", []))
-        if previous:
-            history.append(
-                {
-                    "created_at": previous.get("created_at"),
-                    "suite": previous.get("suite"),
-                    "solver_code_hash": previous.get("solver_code_hash"),
-                    "git_commit": previous.get("git_commit"),
-                    "run_counts": previous.get("run_counts"),
-                }
-            )
+
+        def invocation_entry(source: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "created_at": source.get("created_at"),
+                "suite": source.get("suite"),
+                "suites": source.get("suites") or [source.get("suite")],
+                "command": source.get("command"),
+                "solver_code_hash": source.get("solver_code_hash"),
+                "git_commit": source.get("git_commit"),
+                "run_counts": source.get("run_counts"),
+                "budgets": source.get("budgets"),
+                "dataset_fingerprints": {
+                    key: value.get("fingerprint")
+                    for key, value in (source.get("datasets") or {}).items()
+                    if isinstance(value, dict) and value.get("fingerprint")
+                },
+            }
+
+        for source in (previous, manifest):
+            if source:
+                entry = invocation_entry(source)
+                if entry.get("git_commit") and entry not in history:
+                    history.append(entry)
         payload["history"] = history
     temp = path.with_name(f".{path.name}.tmp")
     temp.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
