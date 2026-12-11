@@ -325,3 +325,27 @@ def test_diagnosis_conflict_tables_count_room_classes_and_time_cells() -> None:
     day_period = table_conflicts_by_day_period(diagnosis)
     mon_peak = day_period[(day_period.day == "Mon") & (day_period.period == "10:30-11:30")]
     assert int(mon_peak.iloc[0].n_conflicts) == 2
+
+
+def test_teacher_fairness_tests_use_one_mean_per_teacher() -> None:
+    import pandas as pd
+
+    from timetabler.experiments.analysis.summary import teacher_group_tests
+
+    teachers = []
+    for index in range(36):
+        teachers.append(
+            {
+                "teacher_id": f"T{index:02d}",
+                "rank": "junior" if index < 24 else "senior",
+                "employment": "full_time" if index < 30 else "part_time",
+                "mean_penalty": float(index),
+                "n_runs": 40,
+            }
+        )
+    tests = teacher_group_tests(pd.DataFrame(teachers))
+    assert tests["rank"]["n_a"] == 24
+    assert tests["rank"]["n_b"] == 12
+    assert tests["employment"]["n_a"] == 30
+    assert tests["employment"]["n_b"] == 6
+    assert tests["rank"]["cliffs_delta"] == pytest.approx(-1.0)

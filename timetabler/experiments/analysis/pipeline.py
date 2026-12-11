@@ -24,6 +24,7 @@ from timetabler.experiments.analysis.figures import build_all_figures, write_fig
 from timetabler.experiments.analysis.summary import (
     build_analysis_report,
     build_numbers,
+    teacher_group_tests,
     write_summary,
 )
 from timetabler.experiments.analysis.tables import (
@@ -171,6 +172,41 @@ def _fairness_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _teacher_mean_penalties(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
+    """Average each teacher's attributed penalty across feasible E1 runs."""
+
+    columns = ["teacher_id", "rank", "employment", "mean_penalty", "n_runs"]
+    if results.empty:
+        return pd.DataFrame(columns=columns)
+    e1 = results[
+        (results["experiment"] == "e1")
+        & (results["feasible"] == True)  # noqa: E712
+    ]
+    frames: list[pd.DataFrame] = []
+    for row in e1.itertuples():
+        _record, loaded = _record_and_problem(results_path, row.run_id)
+        if loaded is None:
+            continue
+        problem, solution = loaded
+        per_run = teacher_fairness(problem, solution, evaluate(problem, solution))
+        per_run["run_id"] = row.run_id
+        frames.append(per_run)
+    if not frames:
+        return pd.DataFrame(columns=columns)
+    raw = pd.concat(frames, ignore_index=True)
+    return (
+        raw.groupby("teacher_id", sort=True)
+        .agg(
+            rank=("rank", "first"),
+            employment=("employment", "first"),
+            mean_penalty=("penalty", "mean"),
+            n_runs=("run_id", "nunique"),
+        )
+        .reset_index()
+        .reindex(columns=columns)
+    )
+
+
 def _diagnosis_table(results_path: Path, results: pd.DataFrame) -> pd.DataFrame:
     columns = [
         "run_id", "event_id", "teacher_id", "room_type", "capacity_class",
@@ -258,6 +294,8 @@ def analyze_results(
             manifest_payload = None
 
     fairness = _fairness_table(results_path, results)
+    teacher_means = _teacher_mean_penalties(results_path, results)
+    teacher_tests = teacher_group_tests(teacher_means)
     diagnosis = _diagnosis_table(results_path, results)
     if not diagnosis.empty:
         (results_path / "tables").mkdir(parents=True, exist_ok=True)
@@ -269,6 +307,7 @@ def analyze_results(
         manifest_payload,
         fairness=fairness,
         diagnosis=diagnosis,
+        teacher_tests=teacher_tests,
     )
     e3_timing = table_e3_timing(results)
     tables["E3_timing"] = e3_timing
@@ -301,6 +340,11 @@ def analyze_results(
                 "<=4 suitable rooms; room-type utilization >90%; peak clash period "
                 "(period indices 2 or 3, selected from the observed upper-quartile E7 "
                 "period distribution); otherwise other."
+            )
+        if name == "T12":
+            table_caption += (
+                " Tests use one teacher's mean attributed penalty across feasible E1 runs; "
+                "teachers, not teacher-by-run observations, are the independent units."
             )
         write_table(
             frame,
@@ -337,7 +381,11 @@ def analyze_results(
         )
 
     numbers = build_numbers(
-        results, repair, manifest_payload=manifest_payload, diagnosis=diagnosis
+        results,
+        repair,
+        manifest_payload=manifest_payload,
+        diagnosis=diagnosis,
+        teacher_tests=teacher_tests,
     )
     censored: list[str] = []
     excluded: list[str] = []
@@ -361,6 +409,7 @@ def analyze_results(
         mixed_hashes=mixed_hashes,
         missing_experiments=missing,
         diagnosis=diagnosis,
+        teacher_tests=teacher_tests,
     )
     write_summary(results_path, numbers, report)
 
@@ -368,6 +417,8 @@ def analyze_results(
         "results": results,
         "repair": repair,
         "fairness": fairness,
+        "teacher_means": teacher_means,
+        "teacher_tests": teacher_tests,
         "diagnosis": diagnosis,
         "tables": tables,
         "figures": figures,

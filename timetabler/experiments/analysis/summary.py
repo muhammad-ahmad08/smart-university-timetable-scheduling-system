@@ -9,7 +9,32 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from timetabler.experiments.analysis.stats import summarize
+from timetabler.experiments.analysis.stats import mann_whitney, summarize
+
+
+def teacher_group_tests(teacher_means: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """Compare one averaged penalty per teacher, avoiding run-level pseudoreplication."""
+
+    comparisons = (
+        ("rank", "junior", "senior"),
+        ("employment", "full_time", "part_time"),
+    )
+    output: dict[str, dict[str, Any]] = {}
+    if teacher_means is None or teacher_means.empty:
+        return output
+    for dimension, left_label, right_label in comparisons:
+        left = teacher_means.loc[
+            teacher_means[dimension] == left_label, "mean_penalty"
+        ].astype(float).tolist()
+        right = teacher_means.loc[
+            teacher_means[dimension] == right_label, "mean_penalty"
+        ].astype(float).tolist()
+        output[dimension] = {
+            "group_a": left_label,
+            "group_b": right_label,
+            **mann_whitney(left, right),
+        }
+    return output
 
 
 def _entry(value: Any, source: str, n: int) -> dict[str, Any]:
@@ -22,6 +47,7 @@ def build_numbers(
     *,
     manifest_payload: dict[str, Any] | None = None,
     diagnosis: pd.DataFrame | None = None,
+    teacher_tests: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Every headline number with its source table and sample size."""
 
@@ -100,6 +126,18 @@ def build_numbers(
         }
         numbers["headline"]["e7.diagnosis_category_counts"] = _entry(
             category_counts, "T6", len(diagnosis)
+        )
+    for dimension, result in (teacher_tests or {}).items():
+        numbers["headline"][f"e1.teacher_fairness.{dimension}"] = _entry(
+            {
+                key: result.get(key)
+                for key in (
+                    "group_a", "group_b", "n_a", "n_b", "U", "p",
+                    "cliffs_delta", "magnitude", "method",
+                )
+            },
+            "T12",
+            int(result.get("n_a", 0)) + int(result.get("n_b", 0)),
         )
     base_pressure = (
         (((manifest_payload or {}).get("datasets") or {}).get("base") or {})
@@ -226,6 +264,7 @@ def build_analysis_report(
     mixed_hashes: bool = False,
     missing_experiments: list[str] | None = None,
     diagnosis: pd.DataFrame | None = None,
+    teacher_tests: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Draft cautious findings; this is an aid, not a conclusions section."""
 
@@ -348,6 +387,23 @@ def build_analysis_report(
                 if item.get("capacity_cells")
             }
             lines.append(f"- base room-type utilization: {json.dumps(utilization, sort_keys=True)}.")
+    if teacher_tests:
+        lines.append("")
+        lines.append("## Per-teacher E1 fairness tests")
+        lines.append(
+            "Penalties are averaged across feasible E1 runs for each teacher first "
+            "(36 independent teacher means), then compared with two-sided Mann–Whitney tests."
+        )
+        for dimension, result in teacher_tests.items():
+            lines.append(
+                f"- {dimension} {result['group_a']} vs {result['group_b']}: "
+                f"n={result['n_a']}/{result['n_b']}, U={result['U']:.3g}, "
+                f"p={result['p']:.6g}, Cliff's delta={result['cliffs_delta']:.3f} "
+                f"({result['magnitude']}; {result['method']})."
+            )
+        lines.append(
+            "T9's teacher-by-run rows are descriptive repeated observations and are not independent."
+        )
     lines.append("")
     if censored:
         lines.append("Censored runs (never reached the within-5%-of-best-known threshold): " + ", ".join(sorted(censored)))

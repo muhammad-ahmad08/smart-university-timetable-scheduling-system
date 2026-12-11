@@ -606,6 +606,32 @@ def table_conflicts_by_day_period(diagnosis: pd.DataFrame | None) -> pd.DataFram
     return pd.DataFrame(rows, columns=columns)
 
 
+def table_teacher_fairness(teacher_tests: dict[str, dict[str, Any]] | None) -> pd.DataFrame:
+    """Mann–Whitney tests over one cross-run mean per teacher."""
+
+    columns = [
+        "dimension", "group_a", "n_a", "group_b", "n_b", "U", "p",
+        "cliffs_delta", "magnitude", "method",
+    ]
+    rows = []
+    for dimension, result in (teacher_tests or {}).items():
+        rows.append(
+            {
+                "dimension": dimension,
+                "group_a": result["group_a"],
+                "n_a": result["n_a"],
+                "group_b": result["group_b"],
+                "n_b": result["n_b"],
+                "U": result["U"],
+                "p": result["p"],
+                "cliffs_delta": result["cliffs_delta"],
+                "magnitude": result["magnitude"],
+                "method": result.get("method", "auto"),
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
+
+
 def build_all_tables(
     results: pd.DataFrame,
     repair: pd.DataFrame,
@@ -613,6 +639,7 @@ def build_all_tables(
     *,
     fairness: pd.DataFrame | None = None,
     diagnosis: pd.DataFrame | None = None,
+    teacher_tests: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, pd.DataFrame]:
     return {
         "T0": table_t0(manifest_payload),
@@ -627,6 +654,7 @@ def build_all_tables(
         "T9": table_t9(fairness),
         "T10": table_conflicts_by_room_class(diagnosis),
         "T11": table_conflicts_by_day_period(diagnosis),
+        "T12": table_teacher_fairness(teacher_tests),
     }
 
 

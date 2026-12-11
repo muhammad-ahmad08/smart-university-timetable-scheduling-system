@@ -454,16 +454,29 @@ def test_tables_and_figures_build_and_write(tmp_path: Path) -> None:
         },
         "calibration": {"ratio": 1.0},
     }
-    tables = build_all_tables(results, repair, manifest_payload, fairness=fairness)
-    assert set(tables) == {f"T{i}" for i in range(12)}
+    teacher_tests = {
+        "rank": {
+            "group_a": "junior", "group_b": "senior", "n_a": 24, "n_b": 12,
+            "U": 100.0, "p": 0.01, "cliffs_delta": 0.4, "magnitude": "medium",
+        },
+        "employment": {
+            "group_a": "full_time", "group_b": "part_time", "n_a": 30, "n_b": 6,
+            "U": 50.0, "p": 0.02, "cliffs_delta": 0.3, "magnitude": "small",
+        },
+    }
+    tables = build_all_tables(
+        results, repair, manifest_payload, fairness=fairness, teacher_tests=teacher_tests
+    )
+    assert set(tables) == {f"T{i}" for i in range(13)}
     assert "time_to_50pct_censored" in tables["T2"].columns
     assert "evals_to_ga_median_median" in tables["T2"].columns
     assert set(tables["T3"]["dataset_id"]) == {"base", "scaled_50", "scaled_150"}
     assert len(tables["T3"]) == 6
     assert tables["T3"]["growth_exponent"].notna().all()
+    assert len(tables["T12"]) == 2
     for name, frame in tables.items():
         write_table(frame, name, tmp_path / "tables", caption_text=f"{name} caption")
-    for name in (f"T{i}" for i in range(12)):
+    for name in (f"T{i}" for i in range(13)):
         for suffix in (".csv", ".md", ".tex"):
             assert (tmp_path / "tables" / f"{name}{suffix}").is_file()
     captions = (tmp_path / "captions.md").read_text(encoding="utf-8")
@@ -506,7 +519,7 @@ def test_empty_figures_and_tables_do_not_raise(tmp_path: Path) -> None:
 
     empty = pd.DataFrame(columns=list(RESULT_COLUMNS))
     tables = build_all_tables(empty, pd.DataFrame(columns=list(REPAIR_COLUMNS)), None)
-    assert len(tables) == 12
+    assert len(tables) == 13
     figures = build_all_figures(empty, pd.DataFrame(columns=list(REPAIR_COLUMNS)))
     for name, figure in figures.items():
         write_figure(figure, name, tmp_path / "figures", caption_text=name)
