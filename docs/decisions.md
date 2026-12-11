@@ -801,4 +801,27 @@ Final gate numbers after the complete implementation:
 - preflight calibration on the 8-core machine with 2 workers: serial
   1083.2 evals/s, parallel 1052.5 evals/s, ratio 0.972 (no warning).
 
-The real 282-task pass is a separate step and is not started by this documentation change. It runs under the final assumptions recorded at the top of this file.
+The real 282-task pass ran under the final assumptions recorded at the top of this file. One E9 scenario was initially recorded as a task failure and was later retried on its own; see §13.4.
+
+### 13.4 E9 impossible scenario outcome (2026-12-11)
+
+The full pass initially failed while recording
+`exp-e9-scenario7-teacher_unavailable-s7`. `random_disruption` intentionally
+permits a whole-week teacher unavailability; for scenario 7 it selected
+`T-035`, leaving a teacher assigned 6 weekly slots but 0 available. The
+pre-check correctly returned `E_TEACHER_OVERLOAD` and six unplaceable events,
+so repair status was `impossible` with no solution. The experiment worker
+incorrectly called `save_repair_run` for that no-solution result, which raised
+`ValueError: cannot save a repair run without a solution`. The impossible
+full-resolve branch also needed its `neighbourhood_days` context supplied by
+the worker to construct its diagnostic result.
+
+The worker now records all three E9 strategies as `impossible` rows with
+measured runtime/evaluations, empty solution-dependent metrics, and a
+reason-bearing `.impossible.json` outcome sidecar; it does not call
+`save_repair_run`. Resume and verification recognize these outcomes, and
+analysis counts them as unsuccessful while excluding them from movement
+statistics. Scenario 7 was the only experiment task retried (the other 19 E9
+scenarios were skipped); no other solver or experiment run was changed. E9
+therefore contains one impossible scenario by design of `random_disruption`,
+and the E9 success-rate denominator remains 20.
