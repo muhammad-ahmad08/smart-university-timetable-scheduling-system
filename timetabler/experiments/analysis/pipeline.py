@@ -379,7 +379,6 @@ def analyze_results(
         fairness=fairness,
         diagnosis=diagnosis,
         teacher_tests=teacher_tests,
-        capacity_summary=capacity_summary,
     )
     e3_timing = table_e3_timing(results)
     tables["E3_timing"] = e3_timing

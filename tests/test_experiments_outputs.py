@@ -617,7 +617,11 @@ def test_analysis_pipeline_writes_tables_figures_and_summary(tmp_path: Path) -> 
         encoding="utf-8",
     )
     outcome = analyze_results(tmp_path, skip_verify=True)
-    assert len(outcome["tables"]) == 10
+    assert len(outcome["tables"]) == 14
+    assert (tmp_path / "tables" / "E3_timing.csv").is_file()
+    assert (tmp_path / "tables" / "T10.csv").is_file()
+    assert (tmp_path / "tables" / "T11.csv").is_file()
+    assert (tmp_path / "tables" / "T12.csv").is_file()
     assert len(outcome["figures"]) == 9
     for index in range(10):
         assert (tmp_path / "tables" / f"T{index}.csv").is_file()
